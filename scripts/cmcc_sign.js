@@ -13,7 +13,8 @@
  * 执行次序（定时 `58 0,7,11 * * *`）：00:58 那轮做签到+领奖+AI豆任务+追剧+周六游戏中心+豆苗+幸运三日签+周三拼图；
  *          07:58 那轮先打周三场次秒杀（仅周三），再按「放量窗口(08:00 前 5 分钟~后 5 分钟)」抢 AI豆兑换；
  *          11:58 那轮只抢签到页日常秒杀（cmcc_sk_min 默认 11:00 之后）。
- *          活动绑签到轮、兑换绑放量窗口，所以窗口外的定时一次兑换请求都不发
+ *          活动绑签到轮、兑换绑放量窗口，所以窗口外的定时一次兑换请求都不发；
+ *          幸运三日签首轮签到成功落本地记录(cmcc_lucky3_state)后，当天后续轮次整步跳过；清记录可全盘重跑
  * 更新时间：2026-11-11（脚本精炼重构）
 
 
@@ -61,8 +62,15 @@ hostname = wx.10086.cn, client.app.coc.10086.cn, yxfk.market.chinamobile.com, de
 
 const $ = new Env('中国移动');
 
+// Node 运行时（呆呆面板任务 / 本机 node）先把 box.dat 钉死再读缓存：
+// 面板用 `task <相对路径>` 拉起脚本，只要 cwd 和脚本目录不是同一处，loaddata 就会落到另一份 box.dat，
+// 上一轮写的 signDay 自然读不回来（Loon 只有 $persistentStore 一条读写通路，不存在这种分叉）
+bindBoxData();
+
 $.is_debug = isOn(getEnv('cmcc_debug', 'is_debug'));  // 调试模式(打印每次请求/响应含头，boxjs 开关 cmcc_debug)
-$.userInfo = getEnv('cmcc_data') || '';  // 获取账号
+// 账号列表：呆呆先读 box.dat（每轮 saveUsers 落盘，signDay/sessionUid 都是最新的），
+// 面板按名注入的 cmcc_data 只是抓包/daidai_sync 时的快照，拿它判「今日是否已运行」会永远判成未运行
+$.userInfo = ($.isNode() ? ($.getdata('cmcc_data') || getEnv('cmcc_data')) : getEnv('cmcc_data')) || '';
 $.userArr = parseAccountList($.userInfo);  // 用户信息
 $.Messages = [];
 // 抓包即时推送呆呆的未决请求：入口 $.done() 前必须等完，否则 Loon/Surge 会掐断异步 POST
@@ -130,6 +138,8 @@ const L3_TASK_ID = Number(getEnv('cmcc_lucky3_task') || 3157);
 const L3_WTAC = 'P00000138744_';       // 页面累签组件的埋点位，随包原样上送
 const L3_POOLS = parsePools(String(getEnv('cmcc_lucky3_pools') || '17788:累签第2日,17789:累签第3日,17790:每满3签'));
 const L3_STATE_KEY = 'cmcc_lucky3_state';
+// 三日签的"当天已签"以本地确认记录(confirmedDate)为准：首轮签到成功落记录，后续轮次整步跳过；
+// 记录里存的 key/scope 见 runLucky3，清掉该存储键即当天全盘重跑
 const RUN_LUCKY3_DRAW = !isOff(getEnv('cmcc_lucky3_draw'));   // 默认代抽；显式填 false 只查次数不抽
 const L3_DRAW_MAX = 8;                                        // 单次运行的代抽上限（服务端本来就按次数扣，纯兜底）
 const L3_DRAW_WTAC_MAP = { 17788: 'P00000008211_', 17789: 'P00000001090_', 17790: 'P00000001090_' };
@@ -342,6 +352,14 @@ const jarDevice = jar => splitJar(jar).filter(x => DEVICE_ITEM.test(x)).sort().j
 function GetCoc3Jar(req) {
     try {
         const hs = (req && req.headers) || {};
+        // gr-risk-p3 是 ZWRisk 决策引擎给抽奖口现算的令牌，只挂在 lottery/lottery 请求头上（进页面抓不到，
+        // 决策引擎进页面那次回的是 _zw_kvani5r）——App 真实抽奖请求路过这里时顺手收割，值是 App 自己抽成过的，必过风控
+        const p3 = String(ObjectKeys2LowerCase(hs)['gr-risk-p3'] || '').trim();
+        if (p3 && $.getdata('cmcc_lucky3_risk_p3') !== p3) {
+            $.setdata(p3, 'cmcc_lucky3_risk_p3');
+            $.Messages.push(`🎉已抓到 gr-risk-p3（${p3.length} 字符）→ cmcc_lucky3_risk_p3`);
+            $.log(`🎉已抓到 gr-risk-p3（${p3.length} 字符）`);
+        }
         const raw = String(hs.cookie || hs.Cookie || '');
         if (!raw || !/_zw_kvani5r=|User-Token=|gdp_user_id=/.test(raw)) return;
         const jar = splitJar(raw).filter(x => !/^JSESSIONID=/i.test(x)).join('; ');
@@ -364,7 +382,8 @@ function GetCoc3Jar(req) {
 }
 
 // 任务: 建会话 → App 端签到 → (可选)连签奖励/AI豆任务/追剧领福利/周三充值日 → (可选)AI豆兑换 → (可选)抢券
-// 当天主站签到完成后(user.signDay)，重跑仍核对三日签，并跑抢券与放量窗口内的 AI豆兑换；
+// 三日签首轮签到成功即落本地确认记录，当天后续轮次整步跳过（清 cmcc_lucky3_state 可全盘重跑）；
+// 当天主站签到完成后(user.signDay)的重跑仍跑抢券与放量窗口内的 AI豆兑换；
 // 其它签到/领奖/任务/追剧/拼图不重复执行；本周已抢中的账号连抢券请求也不发
 // 结果边产生边 $.log（say），通知内容仍攒在 lines 里最后一起推送
 async function doSign(user) {
@@ -373,7 +392,7 @@ async function doSign(user) {
     const today = $.time('yyyyMMdd');
     try {
         if (user.signDay === today) {
-            // 三日签独立于主站签到：允许当天补签、核对待确认记录及领取延迟到账的抽奖次数。
+            // 三日签独立于主站签到：无本地确认记录时补签/核对/代抽，已有记录则 runLucky3 内部整步跳过
             if (RUN_LUCKY3) {
                 try { lines.push(...await runLucky3(user)); }
                 catch (e) { say(`[三日签] 失败: ${e.message || e}`); }
@@ -522,7 +541,8 @@ async function runExtraActs(user, ctx) {
         }
     }
 
-    // 幸运三日签与豆苗同网关同凭证，排在豆苗之后直接复用本次已现签好的 phone，不再多签一次
+    // 幸运三日签与豆苗同网关同凭证，排在豆苗之后直接复用本次已现签好的 phone，不再多签一次；
+    // 当天是否已签看本地确认记录：首轮落记录后，后续轮次 runLucky3 内部整步跳过
     if (RUN_LUCKY3) {
         try {
             lines.push(...await runLucky3(user));
@@ -1702,6 +1722,17 @@ async function l3Draw(cred, pool, sessionId, gdpCookie, sess) {
 async function runLucky3(user) {
     const lines = [];
     const say = t => { lines.push(t); $.log(t); };
+    const all = $.toObj($.getdata(L3_STATE_KEY), {}) || {};
+    const k = user.userCheckId || user.userName || 'default';
+    const today = $.time('yyyy-MM-dd');
+    const scope = `${L3_TASK_ID}:${L3_PAGE_URL}:${today.slice(0, 7)}`;
+    const state = all[k] && all[k].scope === scope ? all[k] : { scope };
+    // 首轮签到成功即落本地确认记录(confirmedDate) → 当天后续轮次整步跳过（不查凭证/不查奖池/不代抽）；
+    // 清掉 cmcc_lucky3_state（或换月/换活动页导致 scope 变化）即全盘重跑
+    if (state.confirmedDate === today) {
+        $.log(`[三日签] 今日已签到（本地确认记录 ${state.confirmedDate}），当天不再执行，本次跳过`);
+        return lines;
+    }
     const signed = await coc3Cred(user);
     const cred = signed.token;
     if (!cred) { say(`[三日签] ticket 签不出 phone(${signed.err})，本次跳过——ticket 只在 App 刚登录后几小时内有效，开着获取Cookie在 App 里点任意一页重抓`); return lines; }
@@ -1709,11 +1740,6 @@ async function runLucky3(user) {
     const l3phone = (() => { const d = String(user.phone || '').replace(/\D/g, ''); if (/^1\d{10}$/.test(d)) return d; try { const p = BigInt('0x' + user.userCheckId).toString(); if (/^1\d{10}$/.test(p)) return p; } catch (e) { } return ''; })();
     const gdpCookie = l3GdpCookie(l3phone || user.userCheckId);
 
-    const all = $.toObj($.getdata(L3_STATE_KEY), {}) || {};
-    const k = user.userCheckId || user.userName || 'default';
-    const today = $.time('yyyy-MM-dd');
-    const scope = `${L3_TASK_ID}:${L3_PAGE_URL}:${today.slice(0, 7)}`;
-    const state = all[k] && all[k].scope === scope ? all[k] : { scope };
     const signRes = await coc3Sign(cred, state, today, L3_SIGN_CFG);
     all[k] = state;
     if ($.setdata($.toStr(all, '{}'), L3_STATE_KEY) === false) {
@@ -2601,6 +2627,96 @@ function pushDaidai(payload) {
     } catch (e) { $.log(`[呆呆推送] 异常已忽略: ${e.message || e}`); }
 }
 
+// ---------- 运行状态缓存：呆呆(Node) 与 Loon 的读写差异 ----------
+// Loon/Surge：状态只有 $persistentStore 一份，脚本写什么下一轮读什么，signDay 直接可信。
+// 呆呆面板：状态有两个来源——脚本自己写的 box.dat（每轮 $.setdata/saveUsers 落盘）+ 面板按名注入的
+//   process.env（env_vars 里那行是抓包 / daidai_sync 那一刻的快照，signDay 永远停在抓包那天）。
+//   旧实现 Node 分支是 process.env 优先、$.getdata 兜底，快照把当天状态盖回去 ⇒ 每轮都判「今日未运行」，
+//   签到/领奖/AI豆任务整天重跑。下面按「缓存优先、快照补缺」合并两份 cmcc_data。
+
+// box.dat 定位：Node 下优先脚本目录（网关 /api/daidai/env/sync 写的就是这份），cwd 里已有旧状态时也不丢
+function bindBoxData() {
+    try {
+        if (!$ || !$.isNode()) return;
+        const fs = require('fs'), path = require('path');
+        const explicit = process.env.CMCC_BOX_DATA || process.env.DAIDAI_BOX_DATA || '';
+        if (explicit) {
+            $.dataFile = path.resolve(explicit);
+            $.log(`[缓存] 按环境变量使用 box.dat → ${$.dataFile}`);
+            return;
+        }
+        const stat = f => { try { return fs.statSync(f); } catch (e) { return null; } };
+        const cwdFile = path.resolve('box.dat');
+        const dir = typeof __dirname === 'string' && __dirname ? __dirname : '';
+        const scriptFile = dir ? path.join(dir, 'box.dat') : '';
+        let pick = cwdFile, why = 'cwd（取不到脚本目录）';
+        if (scriptFile) {
+            pick = scriptFile; why = '脚本目录';
+            if (!stat(scriptFile)) {
+                if (stat(cwdFile)) { pick = cwdFile; why = 'cwd（脚本目录尚无 box.dat）'; }
+                else why = '脚本目录（首次创建）';
+            } else if (scriptFile !== cwdFile && stat(cwdFile) && stat(cwdFile).mtimeMs > stat(scriptFile).mtimeMs) {
+                pick = cwdFile; why = 'cwd（比脚本目录那份更新）';
+            }
+        }
+        $.dataFile = pick;
+        const hit = stat(pick);
+        $.log(`[缓存] box.dat → ${pick}（${why}${hit ? `，${hit.size} 字节` : '，暂不存在，本轮新建'}）`);
+    } catch (e) {
+        try { $.log(`[缓存] box.dat 定位失败，沿用 cwd：${e.message || e}`); } catch (e2) { }
+    }
+}
+
+// 本机 box.dat 里的账号（脚本自己写的那份）；Loon 下等价于 $persistentStore.read
+function cacheAccounts() {
+    try {
+        return parseAccountList($.getdata('cmcc_data') || '');
+    } catch (e) {
+        return [];
+    }
+}
+
+function accountKeyOf(acc) {
+    return String((acc && (acc.userCheckId || acc.userName)) || '').trim();
+}
+
+// 合并 cmcc_data：缓存优先（token/sessionUid/signDay 都是脚本最后写下的），面板/网关快照只补缓存里没有的账号；
+// 同一账号的日期型状态取两边较新的那个，避免 box.dat 被订阅拉取清掉后又用旧快照判成「今日未运行」
+function mergeAccountLists(cacheList, snapshotList) {
+    const out = [], index = new Map();
+    const put = acc => {
+        const key = accountKeyOf(acc);
+        if (key && index.has(key)) return;
+        if (key) index.set(key, out.length);
+        out.push(acc);
+    };
+    for (const acc of cacheList || []) {
+        if (acc && typeof acc === 'object') put(Object.assign({}, acc));
+    }
+    for (const snap of snapshotList || []) {
+        if (!snap || typeof snap !== 'object') continue;
+        const key = accountKeyOf(snap);
+        if (!key) continue;
+        const at = index.get(key);
+        if (at === undefined) {
+            put(Object.assign({}, snap));
+            continue;
+        }
+        const cur = out[at];
+        const dateOf = v => String(v || '');
+        if (dateOf(snap.signDay) > dateOf(cur.signDay)) cur.signDay = snap.signDay;
+        // 抢中记录是「日期+奖品」成对的，日期更新才整体换
+        if (dateOf(snap.skWinDay) > dateOf(cur.skWinDay)) { cur.skWinDay = snap.skWinDay; cur.skWinPrize = snap.skWinPrize; }
+        if (dateOf(snap.wedSkDay) > dateOf(cur.wedSkDay)) cur.wedSkDay = snap.wedSkDay;
+    }
+    return out;
+}
+
+// 今日是否已运行：按合并后的 signDay 数人数（日志里能直接看出这次走的是哪条分支）
+function countRunToday(list, today) {
+    return (list || []).filter(a => String((a && a.signDay) || '') === String(today || '')).length;
+}
+
 // 账号变量兼容面板同名多行合并格式：row&row（每行一台手机的 JSON），也兼容单数组/单对象
 function parseAccountList(raw) {
     if (!raw) return [];
@@ -2619,8 +2735,17 @@ function parseAccountList(raw) {
     emit(s.slice(start));
     return out;
 }
+// 脚本自己维护的状态键（_state/_cache/_fail/_jar_at）：呆呆下只在 box.dat 里是新的，
+// process.env 里同名的那份是面板快照，先读缓存再退回环境变量
+function isLocalStateKey(key) {
+    return /_state$|_cache$|_cache_|_fail$|_jar_at$/.test(String(key || ''));
+}
 function getEnv(...keys) {
     for (let key of keys) {
+        if ($.isNode() && isLocalStateKey(key)) {
+            const cached = $.getdata(key);
+            if (cached) return cached;
+        }
         var value = $.isNode() ? process.env[key] || process.env[key.toUpperCase()] || process.env[key.toLowerCase()] || $.getdata(key) : $.getdata(key);
         if (value) return value;
     }
@@ -2657,32 +2782,25 @@ async function getAllEnvByName(name) {
 }
 
 // 面板按名注入环境变量时同名多行冲突 → process.env 只拿到一行 cmcc_data（一个账号列表），另一台手机的账号跑不到。
-// 面板侧直接从网关拉全部同名行，按 userCheckId 合并成完整账号集合（两台手机的不同账号都跑得到）；手机侧用顶部同步初始化即可。
+// 面板侧从网关拉全部同名行补齐；但无论哪条快照，运行状态都以本机 box.dat 为准（见 mergeAccountLists），
+// 否则 infra 快照里的旧 signDay 会把「今日已运行」判回未运行。
 async function loadCmccData() {
     if (!$.isNode()) return;
-    if (!TOOLS_API || !TOOLS_API_TOKEN) return;
-    try {
-        const raws = await getAllEnvByName('cmcc_data');
-        const merged = [], seen = new Set();
-        for (const raw of raws) {
-            let list = $.toObj(raw);
-            if (list && !Array.isArray(list)) list = [list];
-            if (!Array.isArray(list)) continue;
-            for (const acc of list) {
-                const id = acc && acc.userCheckId;
-                if (id && seen.has(id)) continue;
-                if (id) seen.add(id);
-                merged.push(acc);
-            }
-        }
-        if (merged.length) {
-            $.userArr = merged;
-            $.userInfo = $.toStr(merged);
-            $.log(`[账号] 已从网关合并 ${merged.length} 个账号（含两台手机）`);
-        }
-    } catch (e) {
-        $.log(`[账号] 从网关拉取 cmcc_data 失败（沿用 process.env）：${shortMsg(e.message || e)}`);
-    }
+    const cached = cacheAccounts();
+    if (!cached.length) $.log(`[缓存] box.dat 里没有 cmcc_data（首次运行或缓存被清），本轮只能靠面板/网关快照判断状态`);
+    const raws = await getAllEnvByName('cmcc_data');   // process.env 快照 + 网关同名行（失败时内部已记日志）
+    const snapshots = [];
+    for (const raw of raws) snapshots.push(...parseAccountList(raw));
+    const merged = mergeAccountLists(cached, snapshots);
+    if (!merged.length) return;
+    const today = $.time('yyyyMMdd');
+    const cacheKeys = new Set(cached.map(accountKeyOf));
+    const fromCache = merged.filter(a => cacheKeys.has(accountKeyOf(a))).length;
+    const runToday = countRunToday(merged, today);
+    $.userArr = merged;
+    $.userInfo = $.toStr(merged);
+    $.log(`[账号] 共 ${merged.length} 个（box.dat ${fromCache} 个 + 面板/网关补充 ${merged.length - fromCache} 个）；`
+        + `今日已运行 ${runToday} 个，待运行 ${merged.length - runToday} 个`);
 }
 
 function debug(content, title = 'debug') {

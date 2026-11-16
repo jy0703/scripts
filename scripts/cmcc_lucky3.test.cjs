@@ -328,6 +328,31 @@ test('runLucky3 同 scope 保留 pending，账号之间隔离', async () => {
     assert.deepEqual(h.signs[0], state);
     assert.deepEqual(h.stored().other, { marker: '保留' });
 });
+test('runLucky3 当天已确认整步跳过（不查凭证/不查池/不代抽），清记录后可重跑', async () => {
+    let credCalls = 0;
+    const state = { scope: '3157:offline-page:2026-11', confirmedDate: TODAY, signCount: 30 };
+    const h = runHarness({
+        initial: { [user.userCheckId]: state },
+        counts: { 1: { ok: true, n: 5 } },
+        bindings: { coc3Cred: async () => { credCalls++; return { token: 'offline-token' }; } },
+    });
+    const skipLines = await h.run();   // 沙箱内数组与宿主原型不同，按长度断言
+    assert.equal(skipLines.length, 0);
+    assert.equal(credCalls, 0);
+    assert.equal(h.poolQueries.length, 0);
+    assert.deepEqual(h.draws, []);
+    assert.equal(h.saves.length, 0);
+    assert.equal(h.stored()[user.userCheckId].confirmedDate, TODAY);
+    // 模拟清掉本地确认记录（cmcc_lucky3_state）后全盘重跑：签到→查池→代抽整条链恢复执行
+    const h2 = runHarness({
+        initial: { [user.userCheckId]: { scope: '3157:offline-page:2026-11', signCount: 30 } },
+        counts: { 1: { ok: true, n: 1 } },
+    });
+    await h2.run();
+    assert.equal(h2.signs.length, 1);
+    assert.deepEqual(h2.poolQueries, [1, 2, 3]);
+    assert.deepEqual(h2.draws, [1]);
+});
 
 const { api: poolApi, context: poolContext } = load(['l3PoolCount'], { L3_PAGE_URL: 'offline-page', coc3Post: forbidden });
 for (const [label, value] of [
