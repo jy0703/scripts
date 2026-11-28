@@ -692,6 +692,7 @@
         "cmcc_lucky3_pools",
         "cmcc_lucky3_page",
         "cmcc_lucky3_channel",
+        "cmcc_lucky3_state",
         "cmcc_gold",
         "cmcc_gold_at",
         "cmcc_wed",
@@ -880,6 +881,16 @@
           "rows": 1,
           "placeholder": "P00000050508",
           "desc": "抽奖请求 channelNo / wtAc 前缀（P00000050508_），2026-11-28 抓包实证；换期换活动页时如 channelNo 变更，改这里。留空用 P00000050508"
+        },
+        {
+          "id": "cmcc_lucky3_state",
+          "name": "三日签执行状态(清空=重跑)",
+          "val": "",
+          "type": "textarea",
+          "autoGrow": true,
+          "rows": 3,
+          "placeholder": "脚本自动维护，一般不用动",
+          "desc": "本地签到确认记录（JSON）。首轮签到成功记 confirmedDate=当天，当天后续轮次整步跳过、不再查凭证/次数/代抽。要当天重跑：清空本项（或换月/换活动页使 scope 变化也会自动重跑）。多账号按 userCheckId 分键存储"
         },
         {
           "id": "cmcc_saturday",
