@@ -12,7 +12,7 @@
  *          cmcc_wed / cmcc_wed_sk / cmcc_wed_sk_at(留空=听服务端场次) / cmcc_task_skip_days / cmcc_debug；cmcc_task_fail 自动维护
  * 执行次序（定时 `58 0,7,11 * * *`）：00:58 那轮做签到+领奖+AI豆任务+追剧+周六游戏中心+豆苗+幸运三日签+周三拼图；
  *          07:58 那轮先打周三场次秒杀（仅周三），再按「放量窗口(08:00 前 5 分钟~后 5 分钟)」抢 AI豆兑换；
- *          11:58 那轮只抢签到页日常秒杀（cmcc_sk_min 默认 11:00 之后）。
+ *          11:58 那轮只抢签到页日常秒杀（cmcc_sk_min 默认 11:00 之后），周六再等到 12:00 奖池拓展后补抽游戏币。
  *          活动绑签到轮、兑换绑放量窗口，所以窗口外的定时一次兑换请求都不发；
  *          幸运三日签首轮签到成功落本地记录(cmcc_lucky3_state)后，当天后续轮次整步跳过；清记录可全盘重跑
  * 更新时间：2026-11-11（脚本精炼重构）
@@ -110,6 +110,11 @@ const SAT_COMPONENT = '50HQAg0-9YaSW4St7MDT';
 const SAT_COIN_COST = 10;          // 一次抽奖扣 10 游戏币
 const SAT_DRAW_WEEKDAY = 6;        // 周六 12:00 起奖池拓展；其余日子只攒不抽（币按 31 天周期清零，攒够要在窗口内抽光）
 const SAT_DRAW_HOUR = 12;
+// 定时只有 0/7/11 点，11:58 这轮要等 12:00 开窗再抽；等太久就本轮放弃（Loon 单轮 timeout 600s）
+const SAT_DRAW_WAIT_MAX_MS = 5 * 60 * 1000;
+const SAT_DRAW_BUDGET_MS = 480 * 1000;   // 本轮「等待开窗 + 抽奖」总预算，超出就收尾出摘要，别被 600s 硬掐断
+const SAT_DRAW_GAP = [2500, 5000];   // 中奖后的下一次间隔
+const SAT_MISS_GAP = [4000, 8000];   // 未中奖后的下一次间隔（拉长，别连发）
 const DIY_TASK_API = BASE + '/qwhdhub/diyTask';
 const DIY_LOTTERY_API = BASE + '/qwhdhub/diyLottery';
 // 该活动的任务与抽奖共用同一个 componentId：任务 earnOpportunity 加的就是抽奖次数
@@ -478,6 +483,16 @@ async function doSign(user) {
                 else if (SECKILL && !skWindowOpen()) $.log(`[秒杀] 触发时刻未到 ${SK_MIN_OPEN_RAW}，本次不执行`);
                 if (wedSkDone) $.log('[周三·秒杀] 今天已执行过，本次不再打');
                 else if (WED_SECKILL && beijingWeekday() !== WED_DAY) $.log('[周三·秒杀] 今天(北京时间)不是周三，本次跳过');
+            }
+            // 周六游戏中心 12 点才拓展奖池，而 00:58 那轮签到已完成、11:58 这轮走的就是本分支：
+            // 这里只补抽奖（打卡/任务签到轮已做过），runSaturdayLottery 内部会在 11:5x 等到 12:00 开窗。
+            // 门控到 11 点后：07:58 那轮距开窗还有 4 小时，连换票都不做，省一条 SSO 链
+            if (RUN_SATURDAY && beijingWeekday() === SAT_DRAW_WEEKDAY && beijingHour() >= SAT_DRAW_HOUR - 1) {
+                try {
+                    lines.push(...await runSaturdayLottery(await exchangeSession(user, SAT_ENTRY)));
+                } catch (e) {
+                    say(`[周六·抽奖] 失败: ${e.message || e}`);
+                }
             }
         } else {
             const opened = await openCtx(user);
@@ -1135,10 +1150,13 @@ async function satSign(ctx) {
 }
 
 // 游戏币抽奖：钱包余额 remainGameVal、每次 10 币，另受服务端下发的 remain 上限约束；
-// 只有周六 12:00 起奖池才拓展，其余日子只报余额不消耗；未中奖即停（防奖池被抽空后白扣币）
+// 只有周六 12:00 起奖池才拓展，其余日子只报余额不消耗。
+// 11:5x 这轮不再是"未到窗口直接跳过"，而是等到 12:00 开窗再抽（定时只有 0/7/11 点，12 点后没有单独一轮）；
+// 未中奖也不再提前退出：把剩余次数按更长的间隔抽完，避免奖池被抽空后连发被风控
 async function runSaturdayLottery(ctx) {
     const lines = [];
     const say = t => { lines.push(t); $.log(t); };
+    const budget = Date.now() + SAT_DRAW_BUDGET_MS;   // 本轮总预算：等开窗 + 抽奖都算在内
     const rem = await Request({ url: `${DIY_LOTTERY_API}/period/remain/${SAT_COMPONENT}`, method: 'post', headers: apiHeaders(ctx), _timeout: 30000 });
     if (!rem || rem.code !== 'SUCCESS') throw new Error(`抽奖余额查询失败: ${rem && rem.code} ${rem && rem.msg}`);
     const d = rem.data || {};
@@ -1148,24 +1166,43 @@ async function runSaturdayLottery(ctx) {
     if (cap != null) n = Math.min(n, cap);
     const head = `游戏币 ${coins}${cap != null ? `（服务端上限 ${cap} 次）` : ''}，${SAT_COIN_COST} 币/次 → 可抽 ${n} 次`;
     if (!n) { $.log(`[周六·抽奖] ${head}`); return lines; }
-    if (beijingWeekday() !== SAT_DRAW_WEEKDAY || beijingHour() < SAT_DRAW_HOUR) {
-        say(`[周六·抽奖] ${head}；未到窗口（周六 ${SAT_DRAW_HOUR}:00 起），本次不消耗`);
+    if (beijingWeekday() !== SAT_DRAW_WEEKDAY) {
+        say(`[周六·抽奖] ${head}；今天(北京时间)不是周六，奖池未拓展，本次不消耗`);
         return lines;
+    }
+    // 周六但未到 12:00：能等就等到开窗，等太久（定时不在 11 点附近）就本轮放弃
+    const waitMs = msToSatDrawOpen(Date.now());
+    if (waitMs > 0) {
+        if (waitMs > SAT_DRAW_WAIT_MAX_MS) {
+            say(`[周六·抽奖] ${head}；未到窗口（周六 ${SAT_DRAW_HOUR}:00 起，还有 ${(waitMs / 60000).toFixed(0)} 分钟，超过等待上限 ${SAT_DRAW_WAIT_MAX_MS / 60000} 分钟），本次不消耗`);
+            return lines;
+        }
+        say(`[周六·抽奖] ${head}；距 ${SAT_DRAW_HOUR}:00 奖池拓展还有 ${Math.ceil(waitMs / 1000)} 秒，等到开窗再抽`);
+        const deadline = Math.min(Date.now() + waitMs, budget);
+        while (deadline - Date.now() > 0) await $.wait(Math.min(8000, deadline - Date.now()));
+        await $.wait(randomInt(800, 2000));   // 开窗后轻微抖动，别卡在 00 秒整
     }
 
     say(`[周六·抽奖] ${head}，窗口内开始消耗`);
     const prizes = [];
-    let drawn = 0, aborted = '';
+    let drawn = 0, missed = 0, aborted = '';
     for (let i = 0; i < n; i++) {
+        // 预算用尽就收尾（结果已抽的照常生效），不硬撑到 Loon 的 600s 掐断，至少能推一条摘要
+        if (Date.now() > budget) { aborted = '本轮时间预算用尽，余下次数下轮/手动再抽'; break; }
         const r = await Request({ url: `${DIY_LOTTERY_API}/lotterySafely/${SAT_COMPONENT}`, headers: apiHeaders(ctx), _timeout: 30000 });
         drawn++;
         const won = r && r.code === 'SUCCESS' && (Array.isArray(r.data) ? r.data[0] : null);
         if (won) prizes.push(won.prizeName || '?');
-        else if (r && (r.code === 'SUCCESS' || r.code === 'NOT_WON')) { aborted = ''; $.log(`[周六·抽奖] 第${drawn}次 未中奖，停止消耗`); break; }
-        else { aborted = `${r && r.code} ${(r && r.msg) || ''}`; break; }
-        await $.wait(randomInt(1200, 2800));
+        else if (r && (r.code === 'SUCCESS' || r.code === 'NOT_WON')) {
+            missed++;
+            $.log(`[周六·抽奖] 第${drawn}次 未中奖，间隔后继续（还剩 ${n - drawn} 次）`);
+        } else { aborted = `${r && r.code} ${(r && r.msg) || ''}`; break; }
+        if (drawn < n) {
+            const gap = won ? randomInt(...SAT_DRAW_GAP) : randomInt(...SAT_MISS_GAP);
+            await $.wait(gap);
+        }
     }
-    say(`[周六·抽奖] 已抽 ${drawn} 次${prizes.length ? `，中奖: ${prizes.join(' / ')}` : ''}${aborted ? `，中断于 ${aborted}` : ''}`);
+    say(`[周六·抽奖] 已抽 ${drawn}/${n} 次${prizes.length ? `，中奖: ${prizes.join(' / ')}` : ''}${missed ? `，其中 ${missed} 次未中` : ''}${aborted ? `，中断于 ${aborted}` : ''}`);
     return lines;
 }
 
@@ -1322,6 +1359,15 @@ function beijingWeekday() {
 // 北京时间小时（0-23），用于按整点开窗的活动（周六游戏中心 12 点拓展奖池）
 function beijingHour() {
     return new Date(Date.now() + 8 * 3600000).getUTCHours();
+}
+
+// 距周六 12:00 奖池拓展的毫秒数：已开窗返回 0，未开窗返回剩余毫秒（当天不是周六时也不会调用）
+function msToSatDrawOpen(ms) {
+    const d = new Date(ms + 8 * 3600000);
+    const nowMin = d.getUTCHours() * 60 + d.getUTCMinutes();
+    const openMin = SAT_DRAW_HOUR * 60;
+    if (nowMin >= openMin) return 0;
+    return (openMin - nowMin) * 60000 - d.getUTCSeconds() * 1000 - d.getUTCMilliseconds();
 }
 
 // 北京时间「当天的第几分钟」，用于按时刻筛场次
