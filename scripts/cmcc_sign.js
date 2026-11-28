@@ -1387,11 +1387,11 @@ function coc3Headers(cred, referer = SEED_PAGE_URL) {
 }
 
 // 统一 POST；网关偶发非 JSON 或网络抖动按失败结构返回，不抛异常（网络错误重试一次）
-async function coc3Post(cred, path, body, referer = SEED_PAGE_URL, extraHeaders = null, wantResp = false) {
+async function coc3Post(cred, path, body, referer = SEED_PAGE_URL, extraHeaders = null, wantResp = false, httpTimeout = 0) {
     const mutating = /\/(?:accumulateSign|lottery)$/.test(path);
     for (const retry of mutating ? [1000] : [0, 1000]) {
         try {
-            const r = await Request({ url: `${SEED_BASE}${path}`, method: 'post', headers: Object.assign(coc3Headers(cred, referer), extraHeaders || {}), body: body || {}, _respType: wantResp ? 'all' : 'body', _timeout: 30000 });
+            const r = await Request({ url: `${SEED_BASE}${path}`, method: 'post', headers: Object.assign(coc3Headers(cred, referer), extraHeaders || {}), body: body || {}, _respType: wantResp ? 'all' : 'body', _timeout: httpTimeout || 30000, _httpTimeout: httpTimeout || undefined });
             if (!r) return wantResp ? { json: { resultCode: 'NO_RESP', msg: '响应非 JSON' }, resp: null } : { resultCode: 'NO_RESP', msg: '响应非 JSON' };
             return wantResp ? { json: $.toObj(r.body, {}) || {}, resp: r } : r;
         } catch (e) {
@@ -1726,6 +1726,7 @@ async function l3WasmParams(cred, cookie) {
         // 真机第二抽的 gettoken 也带着上一发下发的 JSESSIONID（同一个 WebView 会话），所以这条要透传给网关
         body: { phone: cred, url: L3_PAGE_URL, ua: USER_AGENT, fetchHeaders: cookie ? { cookie } : undefined },
         _timeout: 30000,
+        _httpTimeout: 30000,   // 网关要现跑 wasm + 真发 gettoken，Loon 默认 10s 不够（否则 LNHTTPClientDomain Code=1 超时）
     });
     const arr = r && r.wasmparams;
     if (!Array.isArray(arr) || arr.length !== 2 || !arr[0] || !arr[1]) {
@@ -1788,6 +1789,7 @@ function l3RefreshRiskP3() {
             'Accept-Language': 'zh-CN,zh-Hans;q=0.9',
         },
         _respType: 'all', _timeout: 15000,
+        _httpTimeout: 15000,   // c1 在 8081 且要老式 TLS 重协商，HTTP 层得给足；超时由 catch 静默降级，不阻塞抽奖
     }).then(r => {
         let raw = r && r.body ? String(r.body).trim() : '';
         const jp = raw.match(/^[_A-Za-z][\w.]*\((.*)\)\s*;?\s*$/s);   // 服务端异常路径回 JSONP 包装，剥壳
@@ -1828,7 +1830,7 @@ async function l3Draw(cred, pool, sessionId, gdpCookie, sess) {
     const p3now = l3P3Current();
     if (p3now) extra['gr-risk-p3'] = p3now;
     let result;
-    try { result = await coc3Post(cred, '/cmpp-manage/lottery/lottery', body, L3_DRAW_REFERER, extra, true); }
+    try { result = await coc3Post(cred, '/cmpp-manage/lottery/lottery', body, L3_DRAW_REFERER, extra, true, 45000); }
     catch (e) { return { ok: false, unknown: true, why: '抽奖响应中断，结果未知，请在 App 核对次数及中奖记录，勿重复提交' }; }
     const { json: r, resp } = result || {};
     // 连抽会话：lottery 响应 Set-Cookie 下发的 JSESSIONID 要带回下一发（真机同一个 WebView 会话形态）
@@ -3007,6 +3009,10 @@ async function Request(options) {
         const _method = options?._method || options?.method || ('body' in options ? 'post' : 'get');
         const _respType = options?._respType || 'body';
         const _timeout = options?._timeout || 15000;
+        // HTTP 层超时（2026-11-28）：_timeout 只是 JS 层 Promise.race 的兜底计时，不传给 $httpClient 时
+        // Loon 用自身默认（约 10s）先掐断，长耗时请求（网关跑 wasm、c1 复验）会报 LNHTTPClientDomain Code=1。
+        // 仅当调用方显式传 _httpTimeout 时才写入 options.timeout，其它分支不传、行为保持原样。
+        if (options._httpTimeout) { options.timeout = Number(options._httpTimeout); delete options._httpTimeout; }
 
         if ((_method.toLowerCase() === 'post' || _method.toLowerCase() === 'put') && options.body && typeof options.body === 'object') {
             options.body = JSON.stringify(options.body);

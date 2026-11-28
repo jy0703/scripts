@@ -53,15 +53,18 @@ $.daidaiTasks = [];
 const COC = 'https://dev.coc.10086.cn';
 // 活动参数：内置默认值够跑当期活动，抓一次活动页会写进 cmcc_sevenday_prize_cfg 覆盖（活动改期不用改代码）
 const DEFAULT_CFG = {
-    drawActivityId: '2110928691993350144',    // 天天来夺宝（每日抽奖）
-    clockInActivityId: '2110926553960751104', // 七日打卡分百万（连续打卡）
+    drawActivityId: '2125485811118845952',    // 天天来夺宝（每日抽奖）—— 2026-11-28 HAR 实测
+    clockInActivityId: '2125475757811294208', // 七日打卡分百万（连续打卡）—— 2026-11-28 HAR 实测
     touchCode: 'P00000005743',                // 页面 channelId
     pageId: '2090341662452445184',
     clockInRewards: ['1.0', '0.6', '0.5', '0.5', '0.6', '0.7', '1.1'], // 七日金额表只在页面包里，接口不回
     clockInTotal: '5',                        // 集满后的话费券面额
 };
+// 已知失效的历史活动号：活动换期后，boxjs 里旧的抓包覆盖不能继续压过新默认值
+const STALE_IDS = new Set(['2110928691993350144', '2110926553960751104']);
+const LEDGER_KEY = 'cmcc_sevenday_prize_ledger';   // 当日打卡账本：只防重复提交，落地仍以服务端日期列表为准
 const CFG_KEY = 'cmcc_sevenday_prize_cfg';
-const UA_H5 = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148/wkwebview leadeon/12.5.6/CMCCIT';
+const UA_H5 = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148/wkwebview leadeon/12.5.7/CMCCIT';  // HAR[507/508] 真机值（原 12.5.6）
 const AUTOLOGIN_KEY = 'cmcc_autologin_data';
 // 取凭证网关：与 cmcc_sign 共用同一份配置
 const TOOLS_API = (getEnv('TOOLS_API', '@tools.address') || '').replace(/\/+$/, '');
@@ -88,7 +91,10 @@ function loadCfg() {
     const src = (typeof raw === 'string' ? $.toObj(raw, null) : raw) || {};
     for (const k of Object.keys(DEFAULT_CFG)) {
         if (!isCfgVal(k, src[k])) continue;
-        cfg[k] = k === 'clockInRewards' ? src[k].map(String) : String(src[k]).trim();
+        const v = k === 'clockInRewards' ? src[k].map(String) : String(src[k]).trim();
+        // 旧期活动号已失效：忽略覆盖，用内置当期值（否则抓过一次就永远卡在死活动上）
+        if (STALE_IDS.has(String(v))) continue;
+        cfg[k] = v;
     }
     cfg.capturedAt = String(src.capturedAt || '');
     return cfg;
@@ -111,6 +117,7 @@ function apiHeaders(extra) {
     return Object.assign(h, extra || {});
 }
 
+// 单次 POST（不重试）——查询类接口专用；副作用接口的"重试"必须走带幂等复查的上层流程
 async function cocPost(path, body, extraHeaders) {
     const res = await Request({
         url: COC + path, method: 'POST', headers: apiHeaders(extraHeaders),
@@ -122,6 +129,35 @@ async function cocPost(path, body, extraHeaders) {
     if (!out) throw new Error(`${path} 非 JSON 响应（HTTP ${res.status || res.statusCode}）`);
     if ($.is_debug) $.log(`[${path}] HTTP ${res.status || res.statusCode} ${String(res.body).slice(0, 200)}`);
     return out;
+}
+
+// 可重试的查询：仅对"瞬时故障"（网络/无响应/非JSON/5xx/限流码 203）重试，业务明确拒绝（40/参数错）立即返回
+const RETRY_CODES = new Set(['203', '429', '500', '502', '503', '504']); // 203=活动太火爆（HAR 425 实测）
+function retryable(out) {
+    if (!out) return true;                                   // 无响应/非 JSON 交给调用方传 null
+    const c = String(out.code || '');
+    return RETRY_CODES.has(c) || /太火爆|稍后再试|系统繁忙/.test(String(out.message || ''));
+}
+async function cocQuery(path, body, extraHeaders, opt = {}) {
+    const max = Math.max(1, Math.min(4, Number(opt.max || 3)));   // 最多 3 次尝试
+    const gap = Math.max(100, Math.min(5000, Number(opt.gap || 1200)));
+    let last = null, err = '';
+    for (let i = 1; i <= max; i++) {
+        try {
+            const out = await cocPost(path, body, extraHeaders);
+            if (!retryable(out)) return out;                     // 业务结论，立即返回
+            last = out;
+            err = `${out.code} ${out.message || ''}`;
+        } catch (e) {
+            err = String(e.message || e).slice(0, 120);
+        }
+        if (i < max) {
+            $.log(`[重试 ${i}/${max - 1}] ${path}：${err} → ${gap * i}ms 后重试`);
+            await $.wait(gap * i);                             // 线性退避，避免瞬间连打
+        }
+    }
+    if (last) return last;                                       // 限流到顶：交给上层按 code 判读，不误报为"无响应"
+    throw new Error(`${path} 重试 ${max} 次仍失败：${err}`);
 }
 
 async function gatewayTools(path, body) {
@@ -217,11 +253,17 @@ async function clockInToday() {
         lotteryId: cfg.clockInActivityId, account: phone, pageId: cfg.pageId, touchCode: cfg.touchCode,
         userToken: $.user && $.user.token, zw: getEnv('cmcc_sevenday_prize_zw') || undefined, gdp: GDP_COOKIES,
     });
-    if (!c || !c.cocEnContent || !c.cocAurora) throw new Error(`网关没出打卡密文：${(c && (c.error || c.message)) || '响应为空'}`);
+    if (!c || (!c.cocEnContent && !c.cocAurora)) throw new Error(`网关没出打卡密文：${(c && (c.error || c.message)) || '响应为空'}`);
+    assertCipher(c);                                   // 形态不对直接拒，不发半吊子请求
+    // 风控参数缺口提示：网关检测到 _zw/deviceToken 形态问题时透传，明确告知而不伪造
+    for (const w of (Array.isArray(c.warnings) ? c.warnings : [])) $.log(`[风控提示] ⚠️ ${w}`);
+    if ($.is_debug) $.log(`[打卡密文] aurora=${String(c.cocAurora).length} content=${String(c.cocEnContent).length} gdt=${$.toStr(c.gdt || {}, '{}')}`);
     // 头腿的 jar：优先用 boxjs 配的真机抓包值；没配就用网关按手机号现造的（gdtJar 与密文内 document.cookie 同源）
     const jar = GDP_COOKIES.length ? GDP_COOKIES : (c.gdpJar || []);
     const cookie = ['User-Token=' + ($.user && $.user.token), ...jar].join('; ');
-    return cocPost('/coc/activities/prize/clockIn', { cocEnContent: c.cocEnContent }, { 'coc-aurora': c.cocAurora, 'coc-en-version': c.cocEnVersion, cookie });
+    const r = await cocPost('/coc/activities/prize/clockIn', { cocEnContent: c.cocEnContent }, { 'coc-aurora': c.cocAurora, 'coc-en-version': c.cocEnVersion, cookie });
+    if ($.is_debug || String(r.code) !== '0') $.log(`[打卡回包] ${explainCode(r.code, r.message)} data=${$.toStr(r.data || {}, '{}')}`);
+    return r;
 }
 
 // 活动按北京时间算日期（跑在手机上时本地就是 +8，但 Node/UTC 环境直接取本地日期会差一天）
@@ -230,9 +272,53 @@ function todayBj() {
     return t.getUTCFullYear() + String(t.getUTCMonth() + 1).padStart(2, '0') + String(t.getUTCDate()).padStart(2, '0');
 }
 
+// ---------- 幂等账本 / 异常映射 / 出参校验 ----------
+// 账本只记"今天发起过打卡提交"，不是判定成功的依据（判定只认服务端 clockInDateList）。
+// 作用：同一天多轮定时（00:58/07:58）里，即便服务端显示未落地，也不重复提交——避免重复打卡惹风控。
+function ledgerRead() {
+    const x = $.toObj($.getdata(LEDGER_KEY) || '', null);
+    return x && typeof x === 'object' ? x : {};
+}
+function ledgerSubmittedToday(today, activityId) {
+    const l = ledgerRead();
+    return l.date === today && String(l.activityId || '') === String(activityId) && l.submitted === true;
+}
+function ledgerMarkSubmitted(today, activityId, extra) {
+    $.setdata($.toStr(Object.assign({ date: today, activityId: String(activityId), submitted: true, at: new Date().toISOString() }, extra || {})), LEDGER_KEY);
+}
+
+// 异常码 → 人话提示（HAR 实测：0 成功 / 203 太火爆 / 10 领取失败 / 40 token 被拒）
+function explainCode(code, msg) {
+    const c = String(code || '');
+    const m = String(msg || '');
+    const known = {
+        '0': '成功', '10': '领取失败（属领奖那一层，奖励未在这一步发）',
+        '40': 'User-Token 被拒，重抓 autoLogin 再跑',
+        '203': '活动太火爆被限流，稍后重试',
+        '50': '设备令牌校验失败，网关 gDT 取票可能没成功',
+    };
+    return `${c}${known[c] ? '（' + known[c] + '）' : ''}${m ? ' ' + m : ''}`;
+}
+
+// 出参校验：密文形态不对就不发请求（真机 clockIn 体 9287B / aurora 344 字符 / en-version 1586234121417629696）
+function assertCipher(c) {
+    if (!c || !c.cocEnContent || !c.cocAurora) throw new Error('网关没出打卡密文');
+    const content = String(c.cocEnContent), aurora = String(c.cocAurora);
+    if (content.length < 4000) throw new Error(`打卡密文异常：content 仅 ${content.length} 字符（真机约 9287），拒绝提交`);
+    if (aurora.length !== 344) throw new Error(`打卡签名异常：coc-aurora 仅 ${aurora.length} 字符（真机 344），拒绝提交`);
+    const ver = String(c.cocEnVersion || '');
+    if (ver && !/^\d{10,20}$/.test(ver)) throw new Error(`coc-en-version 形态异常：${ver.slice(0, 30)}`);
+    return true;
+}
+
 // 主函数：一个 autoLogin 信封 = 一个账号
 async function main() {
     loadCfg();
+    // 启动前验证：参数形态不对就早失败，避免拿错活动号跑一整条换票+打卡链
+    for (const k of ['clockInActivityId', 'drawActivityId']) {
+        if (!/^\d{10,20}$/.test(String(cfg[k]))) throw new Error(`活动参数 ${k} 不合法：${String(cfg[k]).slice(0, 30)}（进活动页重新抓包）`);
+    }
+    if (!Array.isArray(cfg.clockInRewards) || !cfg.clockInRewards.length) throw new Error('七日金额表为空，进活动页重新抓包');
     let autologin = getEnv(AUTOLOGIN_KEY) || '';
     if (typeof autologin === 'string') autologin = $.toObj(autologin, null);
     const okAuto = !!(autologin && autologin.url && autologin.body);
@@ -267,54 +353,79 @@ async function runAccount(account) {
     } catch (e) { say(`❌ 换票: ${e.message || e}`); return; }
 
     // ② 打卡：必须先打卡再查次数，否则漏掉今天这次抽奖
-    const ci = await cocPost('/coc/activities/prize/consecutiveClockInQuery', { activityId: cfg.clockInActivityId });
-    const ciData = (ci.code === '0' && ci.data) || {};
-    const days = ciData.clockInDateList || [];
+    // 查询类接口走带退避的重试；副作用接口 clockIn 不盲目重试，改由"账本 + 服务端日期复查"保证幂等
+    const ci = await cocQuery('/coc/activities/prize/consecutiveClockInQuery', { activityId: cfg.clockInActivityId });
+    if (String(ci.code) === '40') { say(`❌ 查打卡进度：${explainCode(ci.code, ci.message)}`); return; }
+    if (String(ci.code) !== '0') { say(`❌ 查打卡进度失败：${explainCode(ci.code, ci.message)}（本次未提交打卡）`); return; }
+    const ciData = ci.data || {};
+    const days = Array.isArray(ciData.clockInDateList) ? ciData.clockInDateList : [];
     const today = todayBj();
     const checkedToday = days.includes(today);
     const allDone = String(ciData.taskCompleted) === '0';       // '0' = 七天已集满（与页面同判据）
     $.log(`[七日打卡] 进度 ${days.length}/${cfg.clockInRewards.length} 天 · 已累计 ${clockInAmount(days.length)} 元 · ${checkedToday ? '今天已打' : '今天未打'}${allDone ? ' · 已集满' : ''}`);
-    if (!checkedToday) {
-        // clockIn 的回包码不能当结论：实测它会回 code:10「领取失败」但日期照样记上（奖励本就不在这一步发，
-        // 真机打卡成功时 data 也全是 null）。唯一判据是复查 clockInDateList 里有没有今天。
-        let code = '', msg = '';
+
+    // 进度查询是唯一权威判据：今天已在列表 → 任何轮次都整步跳过提交（幂等第一层）
+    if (checkedToday) {
+        say(`✅ 七日打卡今日已落地（进度 ${days.length}/${cfg.clockInRewards.length}），本轮跳过提交`);
+    } else if (ledgerSubmittedToday(today, cfg.clockInActivityId)) {
+        // 第二层：服务端还没显示今天，但账本记着今天已提交过。绝不重复提交，只复查。
+        say('⏳ 今日已提交过打卡、服务端尚未显示，按幂等规则跳过重复提交，仅复查落地');
+    } else {
+        // 首次提交：先落账本再发请求（先记账可防"请求超时但服务端已收"导致的重复提交）
+        ledgerMarkSubmitted(today, cfg.clockInActivityId);
+        let code = '', msg = '', notSent = false;
         try {
             const r = await clockInToday();
             code = String(r.code); msg = String(r.message || '');
-            $.log(`[七日打卡] clockIn 回 code=${code} ${msg}`);
         } catch (e) {
-            msg = String(e.message || e).slice(0, 80);
-            $.log(`[七日打卡] clockIn 异常: ${msg}`);
+            msg = String(e.message || e).slice(0, 100);
+            // 密文没生成出来 = 请求根本没发出，属"未提交"：清账本允许下次重试，不做落地复查
+            notSent = /网关没出|密文异常|签名异常|en-version|打卡密文/.test(msg);
+            $.log(`[七日打卡] clockIn 异常${notSent ? '（未发出请求）' : ''}: ${msg}`);
         }
-        // 判定三层：立即查 → 延迟查（落地有秒级延迟，11-05 实测 clockIn 回 40 但日期延迟记上）→ 回「已签到」类
-        // 回码也按已签处理。三层都不满足才报失败。
-        const qProgress = async () => {
-            const r = await cocPost('/coc/activities/prize/consecutiveClockInQuery', { activityId: cfg.clockInActivityId });
-            return ((r.code === '0' && r.data) || {}).clockInDateList || [];
-        };
-        let daysAfter = await qProgress();
-        if (!daysAfter.includes(today) && !/已签到/.test(msg) && code !== '0') {
-            await $.wait(5000);
-            daysAfter = await qProgress();
-        }
-        if (daysAfter.includes(today) || /已签到/.test(msg)) {
-            const got = daysAfter.length || Number(days.length) + 1;
-            const reward = cfg.clockInRewards[got - 1];
-            say(`✅ 七日打卡完成：进度 ${got}/${cfg.clockInRewards.length} 天 · 累计 ${clockInAmount(got)} 元${reward ? `（今日 ${reward} 元）` : ''}${code === '0' ? '' : `；clockIn 回 code=${code} 属风控层判罚，打卡已落地`}`);
-            if (got >= cfg.clockInRewards.length) say(`✅ 已集满 ${cfg.clockInRewards.length} 天，可领 ${cfg.clockInTotal} 元话费券`);
+        if (notSent) {
+            $.setdata('', LEDGER_KEY);
+            say(`❌ 打卡未提交（密文生成失败）：${msg}。请检查 @tools.address 网关与 wasm 后重试`);
         } else {
-            say(`❌ 打卡失败: code=${code || '-'} ${msg || ''}（两层复查进度里都没有今天）`);
+            // 回包码不能当结论：实测 code:0 但 data 全 null，code:10/40 但日期照样记上（奖励不在这步发）
+            // 唯一判据是复查 clockInDateList 里有没有今天：立即查 → 延迟查（落地有秒级延迟）
+            const qProgress = async () => {
+                try {
+                    const r = await cocQuery('/coc/activities/prize/consecutiveClockInQuery', { activityId: cfg.clockInActivityId }, null, { max: 2, gap: 800 });
+                    return ((String(r.code) === '0' && r.data) || {}).clockInDateList || [];
+                } catch (e) { $.log(`[复查] 进度查询异常：${e.message || e}`); return null; }
+            };
+            let daysAfter = await qProgress();
+            if (daysAfter && !daysAfter.includes(today)) {
+                await $.wait(5000);
+                daysAfter = await qProgress();
+            }
+            const landed = !!(daysAfter && daysAfter.includes(today));
+            if (landed || /已签到/.test(msg)) {
+                const got = (daysAfter && daysAfter.length) || Number(days.length) + 1;
+                const reward = cfg.clockInRewards[got - 1];
+                say(`✅ 七日打卡完成：进度 ${got}/${cfg.clockInRewards.length} 天 · 累计 ${clockInAmount(got)} 元${reward ? `（今日 ${reward} 元）` : ''}${code === '0' ? '' : `；clockIn 回 ${explainCode(code, msg)}，以日期复查为准`}`);
+                if (got >= cfg.clockInRewards.length) say(`✅ 已集满 ${cfg.clockInRewards.length} 天，可领 ${cfg.clockInTotal} 元话费券`);
+            } else if (code === '40' || /2141\d\d/.test(msg)) {
+                // 风控/票据问题：记账保留，但明确告知不要盲目重跑
+                say(`❌ 打卡被拒：${explainCode(code, msg)}。今日已记账防重复，请先处理票据/验证，勿连续重跑`);
+            } else {
+                say(`⚠️ 打卡已提交但日期未落地：${explainCode(code, msg)}。账本已记，本轮不重复提交；请稍后在 App 核对，勿连续重跑`);
+            }
         }
-    } else if (days.length >= cfg.clockInRewards.length) {
+    }
+    if (days.length >= cfg.clockInRewards.length && !checkedToday) {
         say(`✅ 七日打卡已满 ${cfg.clockInRewards.length} 天：累计 ${clockInAmount(days.length)} 元，可领 ${cfg.clockInTotal} 元话费券`);
     }
 
     // ③ 今日次数：只看 dayRemainNum，本月/总剩余是累计值，与当天无关
     let left = 0;
     {
-        const st = await cocPost('/coc/activities/prize/drawDayNum', { activityId: cfg.drawActivityId });
-        if (st.code === '40') { say('❌ User-Token 被拒（code=40）：重抓一次 autoLogin 再跑'); return; }
-        if (String(st.code) !== '0') { say(`❌ 查次数: ${st.code} ${st.message || ''}`); return; }
+        let st;
+        try { st = await cocQuery('/coc/activities/prize/drawDayNum', { activityId: cfg.drawActivityId }); }
+        catch (e) { say(`❌ 查次数失败（重试后仍不可用）：${e.message || e}`); return; }
+        if (String(st.code) === '40') { say('❌ User-Token 被拒（code=40）：重抓一次 autoLogin 再跑'); return; }
+        if (String(st.code) !== '0') { say(`❌ 查次数失败：${explainCode(st.code, st.message)}`); return; }
         left = Number((st.data || {}).dayRemainNum || 0);
         $.log(left <= 0 ? '[夺宝] 今日可抽 0 次，不抽奖' : `[夺宝] 今日可抽 ${left} 次`);
     }
@@ -325,7 +436,11 @@ async function runAccount(account) {
     while (left > 0) {
         n++;
         const r = await cocPost('/coc/activities/prize/templatePrize', { activityId: cfg.drawActivityId, touchCode: cfg.touchCode });
-        if (String(r.code) !== '0') { say(`❌ 抽奖: ${r.code === '40' ? 'User-Token 失效' : (r.message || r.code)}`); break; }
+        if (String(r.code) !== '0') {
+            // 副作用接口不重试：抽奖请求可能已扣次数，重试会多扣。如实提示去 App 核对。
+            say(`❌ 抽奖: ${explainCode(r.code, r.message)}（未自动重试，次数可能已扣，请到 App 核对后再跑）`);
+            break;
+        }
         const pr = r.data || {};
         drew.push(pr);
         $.log(`[夺宝] 第 ${n} 次：prizeId=${pr.prizeId} code=${pr.prizeCode}`);
