@@ -685,11 +685,13 @@
         "cmcc_lucky3",
         "cmcc_lucky3_draw",
         "cmcc_lucky3_risk_p3",
+        "cmcc_lucky3_c1_param",
         "cmcc_lucky3_zw",
         "cmcc_lucky3_jar",
         "cmcc_lucky3_task",
         "cmcc_lucky3_pools",
         "cmcc_lucky3_page",
+        "cmcc_lucky3_channel",
         "cmcc_gold",
         "cmcc_gold_at",
         "cmcc_wed",
@@ -820,6 +822,16 @@
           "desc": "幸运三日签抽奖专用的 gr-risk-p3 请求头（约 40 位），App 的 ZWRisk SDK 现算产生、本地造不出，只能真机抓；实测 ≥34 小时仍有效。补齐也可能被风控拒（SCORE_REFUSE），缺了也照发、只报回码"
         },
         {
+          "id": "cmcc_lucky3_c1_param",
+          "name": "c1设备参数(复验用)",
+          "val": "",
+          "type": "textarea",
+          "autoGrow": true,
+          "rows": 1,
+          "placeholder": "开「捕获抽奖身份」进一次权益市场页自动填（yxfk 的 c1 请求头 param），也可手填",
+          "desc": "ZWRisk 决策引擎 /udid/c1 请求头里的 param（204 字符设备常量，跨天稳定）。配套「抽奖风控令牌」做 c1 只读复验：param+If-None-Match=旧令牌 → status:1 确认令牌仍有效，避免令牌过期后失效。留空则跳过复验、直接用现有令牌抽奖，不影响流程"
+        },
+        {
           "id": "cmcc_lucky3_zw",
           "name": "ZWRisk设备cookie(可选)",
           "val": "",
@@ -858,6 +870,16 @@
           "rows": 1,
           "placeholder": "26xysrqtybld",
           "desc": "活动页 rightsmarket-h5-canvas/online/ 后的页面码，决定请求 referer；留空用 26xysrqtybld"
+        },
+        {
+          "id": "cmcc_lucky3_channel",
+          "name": "三日签抽奖channel",
+          "val": "",
+          "type": "textarea",
+          "autoGrow": true,
+          "rows": 1,
+          "placeholder": "P00000050508",
+          "desc": "抽奖请求 channelNo / wtAc 前缀（P00000050508_），2026-11-28 抓包实证；换期换活动页时如 channelNo 变更，改这里。留空用 P00000050508"
         },
         {
           "id": "cmcc_saturday",

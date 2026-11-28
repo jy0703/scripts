@@ -6,8 +6,8 @@
  * 环境变量：cmcc_data / cmcc_claim(默认开) / cmcc_task / cmcc_seckill / cmcc_sk_min(默认 11:00) / cmcc_video /
  *          cmcc_saturday / cmcc_seed / cmcc_seed_channel / cmcc_lucky3 / cmcc_lucky3_draw(默认开) / cmcc_lucky3_task / cmcc_lucky3_pools / cmcc_lucky3_page /
  *          TOOLS_API + TOOLS_API_TOKEN(取凭证网关，代抽 wasmparams 时用) /
- *          cmcc_lucky3_risk_p3(抽奖口的 ZWRisk 设备令牌，抓取或手填；带上也被拒过，只当补齐形态) / cmcc_lucky3_zw(同一条接口收的 _zw_kvani5r) /
- *          cmcc_lucky3_jar(权益市场整套设备 cookie：_zw+User-Token+页面态 gdp_*，抓到就整串同源复用) /
+ *          cmcc_lucky3_risk_p3(抽奖口的 ZWRisk 设备令牌，抓取或手填；带上也被拒过，只当补齐形态) / cmcc_lucky3_zw(同一条接口收的 _zw_kvani5r，抓到存档、抽奖头按抓包只用 gdp_user_id) /
+ *          cmcc_lucky3_jar(权益市场整套设备 cookie，抓到存档备查；抽奖请求只带 gdp_user_id，不注入整套 jar) / cmcc_lucky3_channel(抽奖口 channelId/wtAc，默认 P00000050508) /
  *          cmcc_gold(默认关，会真扣 AI 豆) / cmcc_gold_at(默认 08:00 放量时刻) /
  *          cmcc_wed / cmcc_wed_sk / cmcc_wed_sk_at(留空=听服务端场次) / cmcc_task_skip_days / cmcc_debug；cmcc_task_fail 自动维护
  * 执行次序（定时 `58 0,7,11 * * *`）：00:58 那轮做签到+领奖+AI豆任务+追剧+周六游戏中心+豆苗+幸运三日签+周三拼图；
@@ -24,6 +24,7 @@
 中国移动获取Cookie = type=http-request,pattern=^https?:\/\/wx\.10086\.cn\/qwhdsso\/appTokenLogin,requires-body=1,max-size=0,timeout=600,script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_sign.js,script-update-interval=0
 中国移动抓autoLogin传参 = type=http-request,pattern=^https?:\/\/client\.app\.coc\.10086\.cn\/.*uamrandcodelogin\/autoLogin,requires-body=1,max-size=0,timeout=600,script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_sign.js,script-update-interval=0
 中国移动抓风控令牌 = type=http-response,pattern=^https?:\/\/yxfk\.market\.chinamobile\.com:8081\/mgt\/decision-engine\/udid\/c1,requires-body=1,max-size=0,timeout=60,script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_sign.js,script-update-interval=0
+中国移动抓c1参数 = type=http-request,pattern=^https?:\/\/yxfk\.market\.chinamobile\.com:8081\/mgt\/decision-engine\/udid\/c1,requires-body=0,max-size=0,timeout=60,script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_sign.js,script-update-interval=0
 中国移动抓权益市场Cookie = type=http-request,pattern=^https?:\/\/dev\.coc\.10086\.cn\/coc3\/(gr|coc3-market[^/]*|gateway-route)\/,requires-body=0,max-size=0,timeout=60,script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_sign.js,script-update-interval=0
 
 中国移动签到 = type=cron,cronexp="58 0,7,11 * * *",wake-system=1,timeout=600,script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_sign.js,script-update-interval=0
@@ -37,6 +38,7 @@ hostname = wx.10086.cn, client.app.coc.10086.cn, yxfk.market.chinamobile.com, de
 http-request ^https?:\/\/wx\.10086\.cn\/qwhdsso\/appTokenLogin script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_sign.js,requires-body=true,timeout=600,tag=中国移动获取Cookie
 http-request ^https?:\/\/client\.app\.coc\.10086\.cn\/.*uamrandcodelogin\/autoLogin script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_sign.js,requires-body=true,timeout=600,tag=中国移动抓autoLogin传参
 http-response ^https?:\/\/yxfk\.market\.chinamobile\.com:8081\/mgt\/decision-engine\/udid\/c1 script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_sign.js,requires-body=true,timeout=60,tag=中国移动抓风控令牌
+http-request ^https?:\/\/yxfk\.market\.chinamobile\.com:8081\/mgt\/decision-engine\/udid\/c1 script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_sign.js,requires-body=false,timeout=60,tag=中国移动抓c1参数
 http-request ^https?:\/\/dev\.coc\.10086\.cn\/coc3\/(gr|coc3-market[^/]*|gateway-route)\/ script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_sign.js,requires-body=false,timeout=60,tag=中国移动抓权益市场Cookie
 
 cron "58 0,7,11 * * *" script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_sign.js, timeout=600, tag=中国移动签到
@@ -49,6 +51,7 @@ hostname = wx.10086.cn, client.app.coc.10086.cn, yxfk.market.chinamobile.com, de
 [rewrite_local]
 ^https?:\/\/wx\.10086\.cn\/qwhdsso\/appTokenLogin url script-request-body https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_sign.js
 ^https?:\/\/client\.app\.coc\.10086\.cn\/.*uamrandcodelogin\/autoLogin url script-request-body https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_sign.js
+^https?:\/\/yxfk\.market\.chinamobile\.com:8081\/mgt\/decision-engine\/udid\/c1 url script-request-header https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_sign.js
 ^https?:\/\/yxfk\.market\.chinamobile\.com:8081\/mgt\/decision-engine\/udid\/c1 url script-response-body https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_sign.js
 ^https?:\/\/dev\.coc\.10086\.cn\/coc3\/(gr|coc3-market[^/]*|gateway-route)\/ url script-request-header https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_sign.js
 
@@ -142,10 +145,12 @@ const L3_STATE_KEY = 'cmcc_lucky3_state';
 // 记录里存的 key/scope 见 runLucky3，清掉该存储键即当天全盘重跑
 const RUN_LUCKY3_DRAW = !isOff(getEnv('cmcc_lucky3_draw'));   // 默认代抽；显式填 false 只查次数不抽
 const L3_DRAW_MAX = 8;                                        // 单次运行的代抽上限（服务端本来就按次数扣，纯兜底）
-const L3_DRAW_WTAC_MAP = { 17788: 'P00000008211_', 17789: 'P00000001090_', 17790: 'P00000001090_' };
-const L3_DRAW_WTAC = 'P00000001090_';                         // 兜底：奖池不在 map 里时用这条
+const L3_DRAW_CHANNEL = getEnv('cmcc_lucky3_channel') || 'P00000050508';  // 抽奖口 channelId/wtAc 同源，随活动页换期改这里
+const L3_DRAW_WTAC_MAP = { 17788: 'P00000008211_', 17789: 'P00000001090_', 17790: L3_DRAW_CHANNEL + '_' };
+const L3_DRAW_WTAC = L3_DRAW_CHANNEL + '_';                   // 兜底：奖池不在 map 里时用这条
 const L3_DRAW_REFER = '264xysrqtybld';                        // body.referer 是 layout 的页面键，带"4"，与 URL 里那段页面码不同
-const L3_DRAW_REFERER = L3_PAGE_URL + '?pageRecorded=true';   // 抽奖请求头的 referer 带 pageRecorded（真机同款）
+// 真机请求头 referer = 页面 URL + channelId + pageRecorded（2026-11-28 抓包实证，缺 channelId 与真机不同）
+const L3_DRAW_REFERER = L3_PAGE_URL + `?channelId=${L3_DRAW_CHANNEL}&pageRecorded=true`;
 const gioencStr = s => 'gioenc-' + String(s).split('').map(c => 'AaZz@{'.includes(c) ? c : String.fromCharCode(c.charCodeAt(0) ^ 1)).join('').replace(/,/g, '%2C');
 function gioUserUuid(seed) {
     let h0 = 0x811c9dc5, h1 = 0x01000193;
@@ -161,6 +166,13 @@ const L3_GDP_COOKIE_ENV = getEnv('cmcc_lucky3_gdp') || '';
 function l3GdpCookie(phone) { return L3_GDP_COOKIE_ENV || `gdp_user_id=${gioencStr(gioUserUuid(phone || 'l3-anon'))}`; }
 const L3_RISK_P3_ENV = String(getEnv('cmcc_lucky3_risk_p3') || '').trim();
 const L3_ZW_ENV = String(getEnv('cmcc_lucky3_zw') || '').trim();
+// ---- 2026-11-28 风控令牌健康检查（只读复验，不生成设备身份；仅三日签抽奖分支使用）----
+// 依据抓包实证：c1 的 param 是设备常量（204 字符，本包三次调用逐字节一致、跨天稳定）；
+// 带 If-None-Match=旧token + 短param(204) → status:1 复验返回同一 token（token 本身可长期复用）。
+// 复验失败/缺参只记日志，不触发新的设备身份生成，也不做任何主动探测。
+const L3_C1_PARAM = String(getEnv('cmcc_lucky3_c1_param', 'L3_C1_PARAM') || '').trim();
+const L3_C1_APPID = '50c71040541846d2e70e393e73271c7f';   // 与页面 bundle 里 _zw.ConstID 同款（原件照抄）
+const L3_C1_URL = 'https://yxfk.market.chinamobile.com:8081/mgt/decision-engine/udid/c1';
 const L3_JAR_ENV = String(getEnv('cmcc_lucky3_jar') || '').trim();
 // 两个活动共用同一套「读状态→签到」，只有这几个常量不同；infoBody 保持与抓包完全一致的字段顺序
 const SEED_SIGN_CFG = { taskId: SEED_SIGN_TASK_ID, channelCode: SEED_CHANNEL, wtAc: SEED_WTAC, tag: '豆苗', referer: SEED_PAGE_URL, countAsSigned: true, infoBody: { taskId: SEED_SIGN_TASK_ID, needQyCredits: 1, needLimit: 0 } };
@@ -319,8 +331,18 @@ function GetAutoLogin() {
 //   40 位左右的字母数字串 → 抽奖专用的 gr-risk-p3（页面存进 sessionStorage['risk-device-token']，只挂在 lottery/lottery 上）
 //   72 位十六进制串       → 设备 cookie _zw_kvani5r（同一接口 status=-4 那次回的，真机每条 coc3 请求都带）
 // 两者的 param 都由 App 原生 SDK 现算，脚本造不出 ⇒ 只能收割；同值不写、不重复提醒。
+// c1 请求头里的 param(204 字符设备常量) 由 GetC1Param 的专用 http-request 挂钩收割（Qx 的 response hook 无请求头；
+// Loon/Surge 的 response hook 里 $request 可用时会在此兜底，双保险）。
 function GetRiskToken(res) {
     try {
+        // 兜底：response 挂钩执行时若 $request 同级可用（Loon/Surge），顺手收一次 param（同值静默）
+        const reqH = ObjectKeys2LowerCase((typeof $request !== 'undefined' && $request.headers) || {});
+        const param = String(reqH['param'] || '').trim();
+        if (param && $.getdata('cmcc_lucky3_c1_param') !== param) {
+            $.setdata(param, 'cmcc_lucky3_c1_param');
+            $.Messages.push(`🎉已抓到 c1 param（${param.length} 字符）→ cmcc_lucky3_c1_param（c1 复验用，设备常量）`);
+            $.log(`🎉已抓到 c1 param（${param.length} 字符）`);
+        }
         const j = $.toObj(String((res && res.body) || '')) || {};
         const data = String(j.data || '').trim();
         const isZw = /^[0-9a-f]{72}$/.test(data);
@@ -344,6 +366,27 @@ function GetRiskToken(res) {
 // 三层处理：整串一模一样→静默不写；只有易变项或 User-Token 变→写新值但不推送；设备身份变→写并推一条确认。
 // JSESSIONID 收割时剔掉：抽奖链的 JSESSIONID 由 lottery 响应自己下发并逐发回带（真机就这形态），拿旧值反而串会话。
 // User-Token 是 loginCheck 签的 30 分钟票（Max-Age=1800）：留着过期值不如实，所以发之前按抓取时刻判定，超期就当没有。
+
+// —— c1 请求头 param 专用收割（独立 http-request 挂钩）——
+// 2026-11-28 实证：c1 的 param 是设备常量（204 字符，跨包逐字节一致、跨天稳定），是 c1 复验(l3RefreshRiskP3)
+//   的必需品。它只出现在 c1 的【请求头】，response 挂钩在 Quantumult X 拿不到请求头，所以单独加一条
+//   http-request / script-request-header 挂钩到 yxfk 域；Loon/Surge 的 response 挂钩里 $request 可用时
+//   GetRiskToken 也会顺带兜底收割（见下），双保险。
+function GetC1Param(req) {
+    try {
+        const hs = ObjectKeys2LowerCase((req && req.headers) || {});
+        const param = String(hs['param'] || '').trim();
+        if (!param) return;
+        const k = 'cmcc_lucky3_c1_param';
+        if ($.getdata(k) === param) return;      // 同值静默
+        $.setdata(param, k);
+        $.Messages.push(`🎉已抓到 c1 param（${param.length} 字符）→ ${k}（设备常量，c1 复验用，跨天稳定）`);
+        $.log(`🎉已抓到 c1 param（${param.length} 字符）`);
+    } catch (e) {
+        $.log('❌ c1 param 获取失败'), $.log(e);
+    }
+}
+
 const L3_JAR_KEY = 'cmcc_lucky3_jar', L3_JAR_AT_KEY = 'cmcc_lucky3_jar_at', UT_TTL = 30 * 60 * 1000;
 const splitJar = jar => String(jar || '').split(/;\s*/).filter(Boolean);
 // "设备身份"那几项：换号/换机才会变；User-Token 与 GrowingIO 的计数/会话 id 都不算（不然每进一次页面都推一条）
@@ -1643,16 +1686,27 @@ function parsePools(raw) {
     }).filter(Boolean);
 }
 
-// coc3 的两套响应封装：task/* 回 resultCode:0，lottery/* 回 code:"200"+success:true（所以这里只认 code）
+// 抽奖次数查询：POST /cmpp-manage/lottery/residueLotteryCount，body={activityId}
+// 响应语义（2026-11-28 HAR 实测[298/300/301/364]）：code:"200"+success:true，data=剩余次数（数字）
+//   —— 注意：此接口走 code 字符串封装，不是 task/* 的 resultCode:0 封装
 async function l3PoolCount(cred, activityId) {
-    const r = await coc3Post(cred, '/cmpp-manage/lottery/residueLotteryCount', { activityId }, L3_PAGE_URL);
-    if (String(r.code) !== '200') return { ok: false, why: String(r.msg || r.code || r.resultCode || '无响应') };
+    if (!Number.isSafeInteger(activityId) || activityId <= 0) return { ok: false, why: '奖池编号无效' };
+    let r;
+    try { r = await coc3Post(cred, '/cmpp-manage/lottery/residueLotteryCount', { activityId }, L3_PAGE_URL); }
+    catch (e) { return { ok: false, why: '抽奖次数查询异常' }; }
+    if (!r || typeof r !== 'object' || Array.isArray(r)) return { ok: false, why: '抽奖次数响应无效' };
+    if (String(r.code) !== '200' || r.success === false) return { ok: false, why: String(r.msg || r.code || r.resultCode || '无响应') };
     const v = r.data;
+    // data 为 0 是合法值（无次数），必须是数字或纯数字串，空串/缺失/负数一律按无效处理
     const n = ['number', 'string'].includes(typeof v) && (typeof v !== 'string' || /^\d+$/.test(v)) ? Number(v) : NaN;
     return Number.isSafeInteger(n) && n >= 0 ? { ok: true, n } : { ok: false, why: '抽奖次数格式无效' };
 }
 
-// 网关产 wasmparams：入参只有本次现签的 phone（+活动页 URL/UA），网关内跑 wheel_bg-0.0.8.wasm
+// 网关产 wasmparams（2026-11-28 逆向结论）：
+//   本地跑 coc3 wheel_bg-0.0.8.wasm（tools/cmcc/wasmparams.js），照真机调用序
+//   create_wheel → g_dt_with_custom_url(gettoken) → roto_simple("{}") 产出 [RSA封装(344), AES-GCM密文]；
+//   wasm 内部会给 gettoken 自动带上 coc-aurora(344) 头、encryptedText 信封（均自产，无需单独实现）。
+//   网关返回 JSON.stringify([p0, p1])，直接作为 lottery 的 wasmparams 头值。
 async function l3WasmParams(cred, cookie) {
     if (!TOOLS_API || !TOOLS_API_TOKEN) return { ok: false, why: '未配 @tools.address/@tools.token' };
     const r = await Request({
@@ -1669,34 +1723,88 @@ async function l3WasmParams(cred, cookie) {
     return { ok: true, header: JSON.stringify(arr) };
 }
 
-// 抽奖这一路的 cookie：优先整套复用抓到的真机 jar（_zw + User-Token + 页面态 gdp_* + gdp_user_id 同源），
-// 其次按号现造 gdp_user_id（+抓到的 zw）；JSESSIONID 只在连抽时由上一发响应下发后回带（真机就这形态）。
-// jar 里的 User-Token 是 30 分钟票：抓取时刻超期就剔掉它（真机会让它自然过期，我们留着废票反而更假）
+// 抽奖这一路的 cookie 形态（2026-11-28 抓包实测）：
+//   lottery[367] / gettoken[365]   → 全量 7 项：9e4e5fa7244c6b6e_gdp_{sequence_ids,session_id,cs1,gio_id,session_id_sent}
+//                                    + _zw_kvani5r 设备标识 + gdp_user_id
+//   receivePrize[369]              → 上述 7 项 + lottery 响应下发的 JSESSIONID（逐发回带，同一 WebView 会话）
+// 组装优先级：抓到的真机 jar 整串复用（同源最像真机）> 按号现造 gdp_user_id + 抓到的 _zw；JSESSIONID 只由连抽滚动。
+// User-Token 是 30 分钟票：抓取时刻超期就剔掉（真机会让它自然过期，留着废票反而更假）。
 function l3CookieOf(sess, gdpCookie) {
     const jar = [];
-    if (sess && sess.jsessionid) jar.push(`JSESSIONID=${sess.jsessionid}`);
     if (L3_JAR_ENV) {
+        // 整串复用抓到的真机 jar：剔除 JSESSIONID（由连抽响应滚动）与超期 User-Token
         const at = Number($.getdata(L3_JAR_AT_KEY) || 0);
-        const stale = at > 0 && Date.now() - at > UT_TTL;    // 手填的 jar（没有抓取时刻）按未超期处理
+        const stale = at > 0 && Date.now() - at > UT_TTL;
         for (const kv of splitJar(L3_JAR_ENV)) {
             if (/^JSESSIONID=/i.test(kv)) continue;
             if (stale && /^User-Token=/i.test(kv)) continue;
             jar.push(kv);
         }
-        return jar.join('; ');
+    } else {
+        // 无整串 jar：gdp_user_id（现造或抓取）+ _zw 设备标识，构成真机形态的设备 cookie 底座
+        if (gdpCookie) jar.push(gdpCookie);
+        if (L3_ZW_ENV) jar.push(`_zw_kvani5r=${L3_ZW_ENV}`);
     }
-    if (L3_ZW_ENV) jar.push(`_zw_kvani5r=${L3_ZW_ENV}`);
-    if (gdpCookie) jar.push(gdpCookie);
+    // 连抽时上一发响应下发的 JSESSIONID 仍逐发回带（同一 WebView 会话形态）
+    if (sess && sess.jsessionid) jar.push(`JSESSIONID=${sess.jsessionid}`);
     return jar.join('; ');
 }
 
-// 抽一次：成功码 "60000" 且带 activitySales；其它码只原样回报不替服务端下结论。
+// ---- 2026-11-28 风控令牌健康检查（仅三日签抽奖分支）----
+// 当前生效的 gr-risk-p3：复验若确认旧令牌有效则沿用；否则回落加载期常量。l3Draw 内动态读取，
+// 保证 runLucky3 里先复验、后抽奖的顺序下拿到的就是最新判定结果。
+// 刷新态挂在函数属性上（避免文件级变量，兼容测试框架按函数片段提取的场景）。
+function l3P3Current() {
+    return (l3P3Current._refreshed || L3_RISK_P3_ENV || '').trim();
+}
+
+// 只读复验 c1（GET）：带 param(204 设备常量) + If-None-Match=旧token → status:1 = 令牌仍有效。
+// 依据抓包实证：短 param 只能复验、不能凭空生成（缺 if-none-match 回 status:-6），token 可长期复用。
+// 边界：缺 param/token 或任何异常都只是静默跳过（s = true），绝不对 c1 做生成/探测性质的新请求；
+// 复验失败也不影响抽奖主流程（令牌本来就"带上被拒过"，多一次确认只是形态更完整）。
+function l3RefreshRiskP3() {
+    const tok = l3P3Current();
+    if (!tok) return Promise.resolve({ ok: false, skipped: true, why: '无 gr-risk-p3，跳过复验' });
+    if (!L3_C1_PARAM) return Promise.resolve({ ok: false, skipped: true, why: '未配 cmcc_lucky3_c1_param，跳过复验' });
+    return Request({
+        url: L3_C1_URL, method: 'get',
+        headers: {
+            'Accept': 'application/json, text/plain, */*',
+            'Origin': 'https://dev.coc.10086.cn',
+            'Sec-Fetch-Site': 'cross-site', 'Sec-Fetch-Mode': 'cors', 'Sec-Fetch-Dest': 'empty',
+            'param': L3_C1_PARAM, 'appId': L3_C1_APPID, 'If-None-Match': tok,
+            'User-Agent': USER_AGENT, 'Referer': 'https://dev.coc.10086.cn/',
+            'Accept-Language': 'zh-CN,zh-Hans;q=0.9',
+        },
+        _respType: 'all', _timeout: 15000,
+    }).then(r => {
+        let raw = r && r.body ? String(r.body).trim() : '';
+        const jp = raw.match(/^[_A-Za-z][\w.]*\((.*)\)\s*;?\s*$/s);   // 服务端异常路径回 JSONP 包装，剥壳
+        if (jp) raw = jp[1];
+        const j = $.toObj(raw, {}) || {};
+        if (String(j.status) === '1' && String(j.data || '') === tok) {
+            l3P3Current._refreshed = tok;
+            return { ok: true, status: 1 };
+        }
+        // status:2 是服务端生成新令牌路径——不做设备身份生成，只记日志原样保留旧令牌
+        $.log(`[三日签·风控] c1 复验返回 status=${j.status}，沿用现有令牌（不生成新令牌）`);
+        return { ok: false, status: String(j.status), why: String(j.msg || '').slice(0, 40) };
+    }).catch(e => ({ ok: false, why: shortMsg((e && e.message) || e), skipped: true }));
+}
+
+// 抽一次：60000 + 同池奖品/中奖记录才认中奖，success:false 不能单独否定中奖；未知结果不重放。
+// 响应语义（2026-11-28 HAR 实测 + 历史实测）：
+//   中奖     code="60000"  msg="您中奖了!"  success=false（照实认中奖，success 与业务无关）
+//   无次数   resultCode=-61004 / msg="您已经没有抽奖次数…"（并发消费或资格不足，非故障）
+//   风控拒绝 code='SCORE_REFUSE' 或 data.risk=true；历史实测另一形态 code=-1 + explain='SCORE_REFUSE'
+//   未中奖   其它 code：原样上报，不替服务端下结论
 async function l3Draw(cred, pool, sessionId, gdpCookie, sess) {
+    if (!pool || !Number.isSafeInteger(pool.id) || pool.id <= 0) return { ok: false, why: '奖池编号无效' };
     const p = await l3WasmParams(cred, l3CookieOf(sess, gdpCookie) || undefined);
     if (!p.ok) return { ok: false, why: `wasmparams: ${p.why}` };
     const body = {
         activityId: pool.id, channelNo: SEED_CHANNEL, referer: L3_DRAW_REFER,
-        wtAc: L3_DRAW_WTAC_MAP[pool.id] || L3_DRAW_WTAC, wtAcId: sessionId || coc3Uuid(), operDfp: null,
+        wtAc: L3_DRAW_WTAC_MAP[pool.id] || L3_DRAW_WTAC, wtAcId: sessionId || coc3Uuid(), manualReceive: true,
     };
     const cookie = l3CookieOf(sess, gdpCookie);
     const extra = {
@@ -1705,20 +1813,62 @@ async function l3Draw(cred, pool, sessionId, gdpCookie, sess) {
         'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty',
         priority: 'u=3, i',
     };
-    if (L3_RISK_P3_ENV) extra['gr-risk-p3'] = L3_RISK_P3_ENV;   // 抓到就带上（真机必带），没抓到不再拦着不发——带上也照样被拒
-    const { json: r, resp } = await coc3Post(cred, '/cmpp-manage/lottery/lottery', body, L3_DRAW_REFERER, extra, true);
+    // 抓到就带上（真机必带），没抓到不再拦着不发——带上也照样被拒。动态读当前生效令牌（runLucky3 先复验后抽奖）
+    const p3now = l3P3Current();
+    if (p3now) extra['gr-risk-p3'] = p3now;
+    let result;
+    try { result = await coc3Post(cred, '/cmpp-manage/lottery/lottery', body, L3_DRAW_REFERER, extra, true); }
+    catch (e) { return { ok: false, unknown: true, why: '抽奖响应中断，结果未知，请在 App 核对次数及中奖记录，勿重复提交' }; }
+    const { json: r, resp } = result || {};
+    // 连抽会话：lottery 响应 Set-Cookie 下发的 JSESSIONID 要带回下一发（真机同一个 WebView 会话形态）
     if (sess && resp) {
         const js = pickSetCookie(resp.headers, 'JSESSIONID');
         if (js) sess.jsessionid = js;
     }
-    if (!r) return { ok: false, why: '无响应' };
-    const won = String(r.code) === '60000';
-    const sales = (r.data && r.data.activitySales) || {};
-    return { ok: true, won, code: String(r.code), msg: String(r.msg || ''), prize: sales.salesUnitName || sales.showName || '', noP3: !L3_RISK_P3_ENV, risk: !!(r.data && r.data.risk) };
+    const code = r && r.code != null ? String(r.code) : '';
+    const msg = r && typeof r.msg === 'string' ? r.msg : '';
+    const data = r && r.data && typeof r.data === 'object' && !Array.isArray(r.data) ? r.data : {};
+    // 风控三形态都认：data.risk / code=SCORE_REFUSE / code=-1 且 explain 含 SCORE_REFUSE
+    const explain = String(r && (r.explain || data.explain) || '');
+    const risk = !!data.risk || code === 'SCORE_REFUSE' || (code === '-1' && /SCORE_REFUSE/i.test(explain));
+    const status = resp && (resp.statusCode || resp.status);
+    if (!r || typeof r !== 'object' || Array.isArray(r) || !code || (status && !(Number(status) >= 200 && Number(status) < 300))) {
+        return { ok: false, unknown: true, why: '抽奖结果未知，请在 App 核对次数及中奖记录，勿重复提交' };
+    }
+    // 无抽奖次数（并发消费/资格不足）：明确识别，不重放、不算故障
+    if (code === '-61004' || String(r.resultCode) === '-61004' || /没有抽奖次数/.test(msg)) {
+        return { ok: false, code, msg, risk: false, spent: true, unknown: false, why: '抽奖次数已被消费或资格不足(-61004)，本轮停止，请在 App 核对' };
+    }
+    if (risk || code !== '60000') return { ok: false, code, msg, risk, spent: false, unknown: !risk,
+        why: `${risk ? '风控拒绝' : '抽奖未确认'}(${code})${msg ? '：' + msg.slice(0, 60) : ''}，本轮停止，请在 App 核对` };
+    // 真机抽奖响应是「顶层 activitySales + multiPoolLotteryVOList[同池]」双份；顶层缺失时按 poolNum/活动号从列表兜底
+    let sales = data.activitySales;
+    let record = typeof data.lotteryRecord === 'string' && data.lotteryRecord.trim();
+    const multi = Array.isArray(data.multiPoolLotteryVOList) ? data.multiPoolLotteryVOList : [];
+    const samePool = multi.find(v => v && typeof v === 'object'
+        && (v.index == null || String(v.index) === String(pool.index == null ? 1 : pool.index))
+        && v.activitySales && typeof v.activitySales === 'object');
+    if ((!sales || typeof sales !== 'object' || Array.isArray(sales) || !Object.keys(sales).length) && samePool) {
+        sales = samePool.activitySales;
+        record = record || (typeof samePool.lotteryRecord === 'string' && samePool.lotteryRecord.trim());
+    }
+    if (!sales || typeof sales !== 'object' || Array.isArray(sales) || !Object.keys(sales).length || !record ||
+        (sales.activityId != null && String(sales.activityId) !== String(pool.id))) {
+        return { ok: false, unknown: true, why: '中奖响应缺少奖品/记录或奖池不一致，请在 App 核对，勿重复提交' };
+    }
+    const prize = [sales.salesUnitName, sales.showName].find(v => typeof v === 'string' && v.trim()) || '奖品名称待核对';
+    return { ok: true, won: true, pending: true, code, msg, prize, risk: false };
 }
 
+// —— 中奖后的 receivePrize 领取 ——
+// 抓包实测接口（HAR[369]）：POST /cmpp-manage/lottery/receivePrize
+//   body = {activityType:3, channelNo, referer, serialNumbers:[lotteryRecord], wtAc, wtAcId}
+//   响应 resultCode:0 = 受理成功（卡券到账在 App「卡券中心」另行核对）
+// 本脚本刻意【不自动调用】：中奖只提示用户到 App 活动页手动「确认收下」——避免代领带来的账号/合规风险，
+// 也符合"不绕过权限/风控规则"的约定。serialNumbers 用 lottery 响应里的 lotteryRecord（唯一记录号，幂等）。
+
 // 签到 + 回报当月累签与各奖池次数；次数>0 且代抽开关开着时，向网关要一份 wasmparams 再真抽。
-// 未中奖/风控等返回码含义未知，只如实回报码和 msg，不替服务端下结论。
+// 未知结果/风控立即停手；中奖仅代表待确认，不自动领取，也不继续消耗机会。
 async function runLucky3(user) {
     const lines = [];
     const say = t => { lines.push(t); $.log(t); };
@@ -1765,24 +1915,51 @@ async function runLucky3(user) {
     const lag = !free && /签到成功/.test(signRes.line);
     let drawPart = '';
     if (free && RUN_LUCKY3_DRAW) {
+        // 抽奖前先做 c1 令牌健康检查（只读复验，缺参/失败静默跳过，不影响主流程）
+        const riskChk = await l3RefreshRiskP3();
+        if (riskChk.ok) say('[三日签·风控] gr-risk-p3 复验通过（status:1，令牌有效）');
+        else if (!riskChk.skipped) say(`[三日签·风控] 令牌复验未通过（${riskChk.why || '状态异常'}），沿用现有令牌继续`);
         const got = [];
-        let left = L3_DRAW_MAX, fatal = '', noP3 = false, refused = false;
+        // stop: 非成功中断原因；risk: 是否风控拒绝；won: 是否中奖待确认；spent: 次数已被服务端消费(并发)。
+        // 命中任一即停手，不再消耗剩余次数（次数按用户既有权利扣，多试只是浪费）。
+        let left = L3_DRAW_MAX, stop = '', risk = false, won = false, spent = false;
         const sess = { jsessionid: '' };   // 连抽共用一次会话：上一发响应下发的 JSESSIONID 要带进下一发（真机形态）
         for (const x of open) {
             for (let i = 0; i < x.n && left > 0; i++, left--) {
                 const d = await l3Draw(cred, x, jsessionid, gdpCookie, sess);
-                if (!d.ok) { fatal = d.why; left = 0; break; }
-                if (d.noP3) noP3 = true;
-                if (d.risk) refused = true;
-                got.push(`${x.name}${d.won ? `中:${d.prize || '?'}` : `回${d.code}${d.msg ? '(' + d.msg.slice(0, 10) + ')' : ''}`}`);
+                if (!d.ok) {
+                    // 风控拒绝 / 次数已消费 / 结果未知 / 未确认码 一律停手：既不能重放，也不能当"没中"继续抽
+                    risk = !!d.risk;
+                    spent = !!d.spent;
+                    stop = d.why || (d.code ? `返回 ${d.code}` : '抽奖未完成');
+                    got.push(`${x.name}${risk ? '风控拒绝' : spent ? '次数已消费' : d.unknown ? '结果未知' : '未确认'}${d.code ? `(${d.code})` : ''}`);
+                    $.log(`[三日签·抽奖] ${x.name}(${x.id}) → ${got[got.length - 1]}：${stop}`);
+                    left = 0;
+                    break;
+                }
+                if (d.won) {
+                    // 中奖只代表"待确认"：不自动领奖，也不再继续抽掉剩下的机会
+                    won = true;
+                    got.push(`${x.name}中:${d.prize || '?'}`);
+                    $.log(`[三日签·抽奖] ${x.name}(${x.id}) → ${got[got.length - 1]}（待确认，未领取）`);
+                    left = 0;
+                    break;
+                }
+                got.push(`${x.name}回${d.code}${d.msg ? '(' + d.msg.slice(0, 10) + ')' : ''}`);
                 $.log(`[三日签·抽奖] ${x.name}(${x.id}) → ${got[got.length - 1]}`);
                 await $.wait(randomInt(800, 1600));
             }
             if (!left) break;
         }
         // 网关或 wasmparams 取不到时退回手动提示，不能把"没抽成"说成"抽了没中"
-        drawPart = got.length ? `｜抽奖请求返回 ${got.length} 次：${got.join('、')}${fatal ? `（后续中断: ${fatal}）` : ''}${refused && noP3 ? '（没抓到 gr-risk-p3 设备令牌，形态不全；开「捕获抽奖身份」进一次权益市场页）' : refused ? '（风控拒绝：带真机令牌也被拒过，问题不在这个头）' : ''}`
-            : `｜${fatal ? `代抽没走通(${fatal})，` : ''}还有 ${free} 次机会（${open.map(x => x.name).join('、')}），请在 App 活动页手动抽`;
+        const tail = won ? '（中奖待确认：请到 App 活动页「确认收下」，脚本不自动领取）'
+            : risk ? (L3_RISK_P3_ENV
+                ? '（风控拒绝：已带真机 gr-risk-p3 仍被拒，问题不在这个头，需在 App 里重新过一遍验证）'
+                : '（风控拒绝且本地没有 gr-risk-p3：开「捕获抽奖身份」在 App 里真实抽一次把令牌收下来）')
+                : spent ? '（次数已被消费/资格不足：可能并发抽奖已消耗，本次未重复请求，以 App 记录为准）'
+                : stop ? `（已停手：${stop}）` : '';
+        drawPart = got.length ? `｜抽奖请求返回 ${got.length} 次：${got.join('、')}${tail}`
+            : `｜${stop ? `代抽没走通(${stop})，` : ''}还有 ${free} 次机会（${open.map(x => x.name).join('、')}），请在 App 活动页手动抽`;
     } else if (free) {
         drawPart = `｜${free} 次抽奖机会（${open.map(x => `${x.name}×${x.n}`).join('、')}），代抽开关 cmcc_lucky3_draw 未开，请在 App 活动页手动抽`;
     }
@@ -2871,10 +3048,12 @@ async function sendMsg(message) {
 // 脚本执行入口: 抓取模式按 URL 分流(风控令牌走响应侧、autoLogin 与 Cookie 走请求侧), 否则 → 定时任务模式
 !(async () => {
     if (typeof $response !== 'undefined' && /decision-engine\/udid\/c1/i.test(($response.url || ($request || {}).url || ''))) {
+        // c1: response 挂钩收割 p3/_zw，$request 可用时顺带兜底 param；Qx 的 response hook 无请求头，由 GetC1Param 的专用挂钩补
         GetRiskToken($response);
     } else if (typeof $request !== `undefined`) {
         const u = $request.url || '';
         if (/uamrandcodelogin\/autoLogin/i.test(u)) GetAutoLogin();
+        else if (/yxfk\.market\.chinamobile\.com:8081\/mgt\/decision-engine\/udid\/c1/i.test(u)) GetC1Param($request);   // c1 请求头 param（设备常量，c1 复验必需品）
         else if (/dev\.coc\.10086\.cn\/coc3\/(gr|coc3-market[^/]*|gateway-route)\//i.test(u)) GetCoc3Jar($request);   // 权益市场页的整套设备 cookie（抽奖要用同源身份）
         else GetCookie();
     } else {
