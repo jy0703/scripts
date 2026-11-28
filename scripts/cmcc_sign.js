@@ -406,6 +406,17 @@ function GetCoc3Jar(req) {
         const raw = String(hs.cookie || hs.Cookie || '');
         if (!raw || !/_zw_kvani5r=|User-Token=|gdp_user_id=/.test(raw)) return;
         const jar = splitJar(raw).filter(x => !/^JSESSIONID=/i.test(x)).join('; ');
+        // ★ 单项提取：jar 里通常含 _zw_kvani5r，单独落 cmcc_lucky3_zw（boxjs 面板可见、无 jar 时可兜底拼 cookie）。
+        //   放在整串去重(early return)之前——否则同样的 jar 第二次路过时 _zw 永远补不上。
+        const zwKV = splitJar(raw).find(x => /^_zw_kvani5r=/.test(x));
+        if (zwKV) {
+            const zwVal = zwKV.slice('_zw_kvani5r='.length).trim();
+            if (zwVal && /^[0-9a-f]{68,80}$/i.test(zwVal) && $.getdata('cmcc_lucky3_zw') !== zwVal) {
+                $.setdata(zwVal, 'cmcc_lucky3_zw');
+                $.Messages.push(`🎉已抓到 _zw_kvani5r（${zwVal.length} 字符）→ cmcc_lucky3_zw`);
+                $.log(`🎉已抓到 _zw_kvani5r（${zwVal.length} 字符）`);
+            }
+        }
         const old = $.getdata(L3_JAR_KEY) || '';
         if (old === jar) return;                                  // 整串没变：静默
         const deviceChanged = jarDevice(old) !== jarDevice(jar);
