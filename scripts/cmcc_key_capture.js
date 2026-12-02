@@ -5,6 +5,10 @@
            console.log 与自定义头 X-CMCC-K 泄漏, 供 Web Inspector / Loon 日志回读。
            仅用于学术研究, 不获取服务端私钥 (RSA 私钥只存在于服务端)。
  更新日期: 2026-12-02
+ 开关(通过 Loon [Argument] 传入 $argument):
+   EnableInject  (默认 true)  是否注入 hook; false = 原样放行响应
+   LeakHeader    (默认 true)  是否附加 X-CMCC-K 泄漏头 (fetch/XHR)
+   HookWasm      (默认 true)  是否包装 WebAssembly roto/g_dt 导出
 ------------------------------------------
 */
 (function () {
@@ -21,7 +25,36 @@
     return;
   }
 
-  var HOOK = [
+  // ---------- 解析 $argument（对象 / JSON 字符串 / key=value& 串） ----------
+  var ARGUMENTS = {};
+  if (typeof $argument === "object" && $argument !== null) {
+    ARGUMENTS = $argument;
+  } else if (typeof $argument === "string" && $argument.trim().length > 0) {
+    try {
+      ARGUMENTS = JSON.parse($argument);
+    } catch (e) {
+      $argument.split("&").forEach(function (pair) {
+        var parts = pair.split("=");
+        if (parts.length === 2) ARGUMENTS[parts[0].trim()] = parts[1].trim();
+      });
+    }
+  }
+  function boolOf(key, def) {
+    var v = ARGUMENTS[key];
+    if (v === undefined || v === null) return def;
+    return String(v).toLowerCase() === "true" || String(v) === "1";
+  }
+  var EnableInject = boolOf("EnableInject", true);
+  var LeakHeader = boolOf("LeakHeader", true);
+  var HookWasm = boolOf("HookWasm", true);
+  if (!EnableInject) {
+    // 总开关关闭：原样放行
+    $done({});
+    return;
+  }
+
+  // ---------- 按开关组装 hook（注入到页面的代码在浏览器内运行） ----------
+  var hookLines = [
     ";(function(){",
     "if(window.__cmccK){return}window.__cmccK={keys:[],wasm:[],armed:true};",
     "function hx(u8){var s='',i;for(i=0;i<u8.length;i++){s+=(u8[i]<16?'0':'')+u8[i].toString(16)}return s}",
@@ -29,31 +62,40 @@
     "try{var g=crypto.getRandomValues.bind(crypto);",
     "crypto.getRandomValues=function(a){var r=g(a);",
     "try{if(a&&(a.length===8||a.length===16)){var h=hx(a);window.__cmccK.last=h;window.__cmccK.keys.push({t:Date.now(),len:a.length,hex:h});console.log('[CMCC-K] len='+a.length+' hex='+h)}}catch(e){}",
-    "return r}}catch(e){console.log('[CMCC-K] grv hook failed')}",
-    // wrap Wasm exports roto/g_dt
-    "try{function wrap(ex){if(!ex)return;Object.keys(ex).forEach(function(k){",
-    "if(/roto|g_dt/.test(k)&&typeof ex[k]==='function'){var f=ex[k].bind?ex[k].bind(ex):ex[k];",
-    "ex[k]=function(){var a=Array.prototype.slice.call(arguments).map(function(x){return typeof x==='string'?{s:x.length,h:x.slice(0,160)}:{t:typeof x}});",
-    "try{window.__cmccK.wasm.push({f:k,args:a,t:Date.now()});console.log('[CMCC-WASM] '+k+' '+JSON.stringify(a).slice(0,500))}catch(e2){}",
-    "return f.apply(ex,arguments)}}})}",
-    "var OI=WebAssembly.Instance;if(OI)WebAssembly.Instance=new Proxy(OI,{construct:function(T,a){var i=new T.apply(null,a);try{wrap(i&&i.exports)}catch(e){}return i}});",
-    "var oi2=WebAssembly.instantiate;if(oi2)WebAssembly.instantiate=function(buf,imp){var p=oi2.apply(this,arguments);",
-    "if(p&&p.then)return p.then(function(m){try{wrap(m&&m.instance&&m.instance.exports)}catch(e){}return m});",
-    "try{wrap(p&&p.instance&&p.instance.exports)}catch(e){}return p}}catch(e){console.log('[CMCC-K] wasm wrap failed')}",
-    // leak via fetch header
-    "try{var of=window.fetch;if(of)window.fetch=function(inp,init){",
-    "var u=typeof inp==='string'?inp:(inp&&inp.url)||String(inp);",
-    "try{if(/coc\\.10086\\.cn/.test(u)&&window.__cmccK.last){init=init||{};var hd=init.headers?new Headers(init.headers):new Headers();",
-    "if(!hd.has('X-CMCC-K'))hd.set('X-CMCC-K',window.__cmccK.last);init.headers=hd}}catch(e){}",
-    "return of.call(this,inp,init)}}catch(e){}",
-    // leak via XHR header
-    "try{var xo=XMLHttpRequest.prototype.open,xs=XMLHttpRequest.prototype.send;",
-    "XMLHttpRequest.prototype.open=function(m,u){this.__u=u;return xo.apply(this,arguments)};",
-    "XMLHttpRequest.prototype.send=function(b){try{if(this.__u&&/coc\\.10086\\.cn/.test(this.__u)&&window.__cmccK.last){this.setRequestHeader('X-CMCC-K',window.__cmccK.last)}}catch(e){}",
-    "return xs.apply(this,arguments)}}catch(e){}",
-    "console.log('[CMCC-K] injection armed');",
-    "})();"
-  ].join("");
+    "return r}}catch(e){console.log('[CMCC-K] grv hook failed')}"
+  ];
+  if (HookWasm) {
+    hookLines = hookLines.concat([
+      // wrap Wasm exports roto/g_dt
+      "try{function wrap(ex){if(!ex)return;Object.keys(ex).forEach(function(k){",
+      "if(/roto|g_dt/.test(k)&&typeof ex[k]==='function'){var f=ex[k].bind?ex[k].bind(ex):ex[k];",
+      "ex[k]=function(){var a=Array.prototype.slice.call(arguments).map(function(x){return typeof x==='string'?{s:x.length,h:x.slice(0,160)}:{t:typeof x}});",
+      "try{window.__cmccK.wasm.push({f:k,args:a,t:Date.now()});console.log('[CMCC-WASM] '+k+' '+JSON.stringify(a).slice(0,500))}catch(e2){}",
+      "return f.apply(ex,arguments)}}})}",
+      "var OI=WebAssembly.Instance;if(OI)WebAssembly.Instance=new Proxy(OI,{construct:function(T,a){var i=new T.apply(null,a);try{wrap(i&&i.exports)}catch(e){}return i}});",
+      "var oi2=WebAssembly.instantiate;if(oi2)WebAssembly.instantiate=function(buf,imp){var p=oi2.apply(this,arguments);",
+      "if(p&&p.then)return p.then(function(m){try{wrap(m&&m.instance&&m.instance.exports)}catch(e){}return m});",
+      "try{wrap(p&&p.instance&&p.instance.exports)}catch(e){}return p}}catch(e){console.log('[CMCC-K] wasm wrap failed')}"
+    ]);
+  }
+  if (LeakHeader) {
+    hookLines = hookLines.concat([
+      // leak via fetch header
+      "try{var of=window.fetch;if(of)window.fetch=function(inp,init){",
+      "var u=typeof inp==='string'?inp:(inp&&inp.url)||String(inp);",
+      "try{if(/coc\\.10086\\.cn/.test(u)&&window.__cmccK.last){init=init||{};var hd=init.headers?new Headers(init.headers):new Headers();",
+      "if(!hd.has('X-CMCC-K'))hd.set('X-CMCC-K',window.__cmccK.last);init.headers=hd}}catch(e){}",
+      "return of.call(this,inp,init)}}catch(e){}",
+      // leak via XHR header
+      "try{var xo=XMLHttpRequest.prototype.open,xs=XMLHttpRequest.prototype.send;",
+      "XMLHttpRequest.prototype.open=function(m,u){this.__u=u;return xo.apply(this,arguments)};",
+      "XMLHttpRequest.prototype.send=function(b){try{if(this.__u&&/coc\\.10086\\.cn/.test(this.__u)&&window.__cmccK.last){this.setRequestHeader('X-CMCC-K',window.__cmccK.last)}}catch(e){}",
+      "return xs.apply(this,arguments)}}catch(e){}"
+    ]);
+  }
+  hookLines.push("console.log('[CMCC-K] injection armed');");
+  hookLines.push("})();");
+  var HOOK = hookLines.join("");
 
   var responseBody = $response.body; // base64
   var url = String($request.url);

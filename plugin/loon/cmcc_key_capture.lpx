@@ -3,18 +3,23 @@
 #!author = jy0703
 #!system = iOS
 #!icon = https://raw.githubusercontent.com/jy0703/scripts/main/icons/cmcc.png
-#!version = 1.0.0
+#!version = 1.1.0
 #!date = 2026-12-02
+
+[Argument]
+EnableInject = switch,true,tag=[注入] 启用注入,desc=总开关；关闭则原样放行所有响应，不注入任何 hook
+LeakHeader = switch,true,tag=[泄漏] 附加 X-CMCC-K 头,desc=把捕获的 AES key 附加到后续 .10086.cn 请求头（Loon 请求日志可见）；关闭则仅 console.log（需 Web Inspector）
+HookWasm = switch,true,tag=[泄漏] 包装 wasm roto/g_dt,desc=包装 WebAssembly 导出截获 roto/g_dt 入参明文片段（console.log 输出）
 
 [Script]
 # 活动页 HTML 入口注入
-response if ${url} ~= /^https:\/\/dev\.coc\.10086\.cn\/coc\/web6\/dailyLoginEvent\/\??.*$/i then script("https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_key_capture.js?v=2026120200") with tag="[中国移动]活动页key-html", timeout=10, requires_body=true
+response if ${url} ~= /^https:\/\/dev\.coc\.10086\.cn\/coc\/web6\/dailyLoginEvent\/\??.*$/i then script("https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_key_capture.js?v=2026120201", {${EnableInject}, ${LeakHeader}, ${HookWasm}}) with tag="[中国移动]活动页key-html", timeout=10, requires_body=true
 # 活动页 assets JS 注入
-response if ${url} ~= /^https:\/\/dev\.coc\.10086\.cn\/coc\/web6\/dailyLoginEvent\/assets\/.*\.js(?:\?.*)?$/i then script("https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_key_capture.js?v=2026120200") with tag="[中国移动]活动页key-js", timeout=10, requires_body=true
+response if ${url} ~= /^https:\/\/dev\.coc\.10086\.cn\/coc\/web6\/dailyLoginEvent\/assets\/.*\.js(?:\?.*)?$/i then script("https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_key_capture.js?v=2026120201", {${EnableInject}, ${LeakHeader}, ${HookWasm}}) with tag="[中国移动]活动页key-js", timeout=10, requires_body=true
 # 兜底: coc.10086.cn 全站 JS/HTML
-response if ${url} ~= /^https?:\/\/.*\.coc\.10086\.cn\/.*\.(?:js|html)(?:\?.*)?$/i then script("https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_key_capture.js?v=2026120200") with tag="[中国移动]活动页key-coc全站", timeout=10, requires_body=true
+response if ${url} ~= /^https?:\/\/.*\.coc\.10086\.cn\/.*\.(?:js|html)(?:\?.*)?$/i then script("https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_key_capture.js?v=2026120201", {${EnableInject}, ${LeakHeader}, ${HookWasm}}) with tag="[中国移动]活动页key-coc全站", timeout=10, requires_body=true
 # SDK 域名兜底
-response if ${url} ~= /^https:\/\/res\.coc\.10086\.cn\/res\/cdn\/.*\.js(?:\?.*)?$/i then script("https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_key_capture.js?v=2026120200") with tag="[中国移动]活动页key-sdk", timeout=10, requires_body=true
+response if ${url} ~= /^https:\/\/res\.coc\.10086\.cn\/res\/cdn\/.*\.js(?:\?.*)?$/i then script("https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_key_capture.js?v=2026120201", {${EnableInject}, ${LeakHeader}, ${HookWasm}}) with tag="[中国移动]活动页key-sdk", timeout=10, requires_body=true
 
 [MITM]
 hostname = dev.coc.10086.cn, *.coc.10086.cn, res.coc.10086.cn, jiguang.coc.10086.cn
