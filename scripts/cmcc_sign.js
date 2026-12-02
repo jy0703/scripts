@@ -1595,10 +1595,8 @@ async function seedClaim(cred) {
 // ticket = App 大网 SSO 的整串会话 Cookie，与 cmcc_data 的 token 同值，不另设抓取入口
 // 同一次运行里豆苗和三日签共用这份凭证（只落内存，跨运行仍然每次现签，不写盘）
 let coc3CredMemo = { ticket: '', token: '', err: '' };
-async function coc3Cred(user) {
-    const ticket = user.token || '';
-    if (!ticket) return { token: '', ticket: '', err: '无 App 票据(token)' };
-    if (coc3CredMemo.ticket === ticket) return { token: coc3CredMemo.token, ticket, err: coc3CredMemo.err };
+// 单次 userLoginV2 现签：ticket 过期（40006 等）时单独返回失败，由 coc3Cred 决定是否走网关换票重签
+async function coc3SignOnce(ticket, user) {
     const r = await Request({
         url: `${SEED_LOGIN_API}/userLoginV2`, method: 'post',
         headers: {
@@ -1614,12 +1612,34 @@ async function coc3Cred(user) {
     });
     const d = (r && r.data) || {};
     if (!r || String(r.code) !== '0' || !d.token) {
-        coc3CredMemo = { ticket, token: '', err: `${r && r.code} ${String((r && r.message) || '').slice(0, 18)}` };
-        return { token: '', ticket: '', err: coc3CredMemo.err };
+        return { ok: false, err: `${r && r.code} ${String((r && r.message) || '').slice(0, 26)}` };
     }
-    coc3CredMemo = { ticket, token: d.token, err: '' };
-    $.log(`[coc3·凭证] App 票据现签 phone 成功（${d.mobileMask || '手机号已掩码'}，province ${d.provinceCode || '?'}）`);
-    return { token: d.token, ticket };
+    return { ok: true, token: d.token, d };
+}
+async function coc3Cred(user) {
+    const ticket = user.token || '';
+    if (!ticket) return { token: '', ticket: '', err: '无 App 票据(token)' };
+    if (coc3CredMemo.ticket === ticket) return { token: coc3CredMemo.token, ticket, err: coc3CredMemo.err };
+    let once = await coc3SignOnce(ticket, user);
+    if (!once.ok) {
+        // ticket 撑不过几小时：签不出时先走网关换票（autoLogin 重放，会顶掉旧 App 会话）再重签一次；
+        // 网关没配/换不到/仍被拒才落到"请重抓"提示
+        const refreshed = await refreshAppTokenFromApi(user);
+        if (refreshed && user.token && user.token !== ticket) {
+            $.log(`[coc3·凭证] 原 ticket 已失效（${once.err}），换票成功，用新票据重签…`);
+            once = await coc3SignOnce(user.token, user);
+        } else if (refreshNote) {
+            $.log(`[coc3·凭证] 原 ticket 已失效（${once.err}），网关换票未生效：${refreshNote}`);
+        }
+        if (!once.ok) {
+            const why = `${once.err}${refreshNote ? `；网关换票未生效：${refreshNote}` : ''}`;
+            coc3CredMemo = { ticket, token: '', err: why };
+            return { token: '', ticket: '', err: why };
+        }
+    }
+    coc3CredMemo = { ticket: user.token, token: once.token, err: '' };
+    $.log(`[coc3·凭证] App 票据现签 phone 成功（${once.d.mobileMask || '手机号已掩码'}，province ${once.d.provinceCode || '?'}）`);
+    return { token: once.token, ticket: user.token };
 }
 
 // 主流程：用 ticket 现签 phone → 探活 → 签到 → 任务 → 领取 → 余额前后对比
