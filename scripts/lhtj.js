@@ -191,6 +191,36 @@ function CaptureLottery() {
     }
 }
 
+// ============ clock 签到回包状态判定（三态）============
+// 依据抓包 792_1796227856620.har + 前端 sign-in-prize.js：
+//   1) code === '0000' 是业务成功前提；非 0000（风控/token失效/活动未开始或结束）一律判失败
+//   2) code=0000 且 is_popup===1 → 本次发放了奖励，签到成功
+//   3) code=0000 且 is_popup!=1 → 幂等返回，今日已签到（无新奖励）
+// 注意：is_popup 字面是"是否弹奖励窗"，不是签到结果本身；前端 todayCheck 判定
+//       "今日已签到"用的是 page-info/calendar-info 的当日 sign_status===20
+//       （sign_status: 10 未签到 / 20 已签到 / 30 断签不可补）
+function judgeClock(result) {
+    const code = String(result?.code ?? '');
+    const data = result?.data || {};
+    const isPopup = Number(data.is_popup) === 1;
+    const rewards = Array.isArray(data.reward_info) ? data.reward_info : [];
+    if (code !== '0000') {
+        return { ok: false, state: 'fail', code, isPopup, rewards, message: result?.message || '未知错误' };
+    }
+    return { ok: true, state: isPopup ? 'success' : 'signed', code, isPopup, rewards, message: '' };
+}
+
+// 汇总 clock 回包奖励：reward_type 20=积分/成长值，10=珑珠
+function sumClockRewards(rewards) {
+    let points = 0, lz = 0;
+    for (const item of rewards) {
+        const num = Number(item?.reward_num) || 0;
+        if (Number(item?.reward_type) === 20) points += num;
+        else if (Number(item?.reward_type) === 10) lz += num;
+    }
+    return { points, lz };
+}
+
 // 小程序签到
 async function doMiniProgramSign(user) {
     let msg = '';
@@ -219,22 +249,18 @@ async function doMiniProgramSign(user) {
         }
 
         const result = await Request(options);
+        const j = judgeClock(result);
 
-        // 计算所有奖励的总和
-        let reward_sum = 0;
-        if(result?.data?.is_popup == 1 && result?.data?.reward_info && Array.isArray(result?.data?.reward_info)) {
-            reward_sum = result.data.reward_info
-                .filter(item => item?.reward_type === 20)  // 只保留reward_type为20的项
-                .reduce((sum, item) => sum + (item?.reward_num || 0), 0);  // 计算这些项的reward_num总和
-                
-            // 更新累计积分
-            user.totalPoints = (user.totalPoints || 0) + reward_sum;
-        }
-        
-        if (result?.data?.is_popup == 1) {
-            msg += `小程序签到: ✅ 成功, 获得 ${reward_sum} 分`;
+        if (!j.ok) {
+            msg += `小程序签到: ❌ 失败(code=${j.code || '-'}): ${j.message}`;
+        } else if (j.state === 'success') {
+            const { points, lz } = sumClockRewards(j.rewards);
+            user.totalPoints = (user.totalPoints || 0) + points;
+            user.totalLZ = Number((parseFloat(user.totalLZ || 0) + lz).toFixed(2));
+            msg += `小程序签到: ✅ 签到成功, 获得 ${points} 分${lz ? `, ${lz} 珑珠` : ''}`;
         } else {
-            msg += `小程序签到: 📝 今日已签到`;
+            // code=0000 但 is_popup!=1：幂等返回，今日已签到（无新奖励）
+            msg += `小程序签到: 📝 今日已签到(无新奖励)`;
         }
     } catch (e) {
         msg += `小程序签到: ❌ ${e.message}`;
@@ -269,28 +295,18 @@ async function doAppSign(user) {
         };
 
         const result = await Request(options);
-        
-        // 计算所有奖励的总和
-        let appreward_sum = 0;
-        let lzreward = 0;
-        if(result?.data?.is_popup == 1 && result?.data?.reward_info && Array.isArray(result?.data?.reward_info)) {
-            appreward_sum = result.data.reward_info
-                .filter(item => item?.reward_type === 20)  // 只保留reward_type为20的项
-                .reduce((sum, item) => sum + (item?.reward_num || 0), 0);  // 计算这些项的reward_num总和
-            
-            // 查找珑珠奖励
-            const rewardType10 = result.data.reward_info.find(item => item?.reward_type === 10);
-            lzreward = rewardType10 ? rewardType10.reward_num : 0;
-            
-            // 更新累计积分和珑珠，修复浮点数精度问题
-            user.totalPoints = (user.totalPoints || 0) + appreward_sum;
-            user.totalLZ = Number((parseFloat(user.totalLZ || 0) + parseFloat(lzreward)).toFixed(2));
-        }
-        
-        if (result?.data?.is_popup == 1) {
-            msg += `APP签到: ✅ 成功, 获得 ${appreward_sum} 分, ${lzreward} 龙珠`;
+        const j = judgeClock(result);
+
+        if (!j.ok) {
+            msg += `APP签到: ❌ 失败(code=${j.code || '-'}): ${j.message}`;
+        } else if (j.state === 'success') {
+            const { points, lz } = sumClockRewards(j.rewards);
+            user.totalPoints = (user.totalPoints || 0) + points;
+            user.totalLZ = Number((parseFloat(user.totalLZ || 0) + lz).toFixed(2));
+            msg += `APP签到: ✅ 签到成功, 获得 ${points} 分, ${lz} 珑珠`;
         } else {
-            msg += `APP签到: 📝 今日已签到`;
+            // code=0000 但 is_popup!=1：幂等返回，今日已签到（无新奖励）
+            msg += `APP签到: 📝 今日已签到(无新奖励)`;
         }
     } catch (e) {
         msg += `APP签到: ❌ ${e.message}`;
