@@ -233,7 +233,7 @@ const SK_STOP = {
     WORK_ORDER_RESTRIC_LIMIT: '工单受限（多为"已领取过，限领一次"）',
 };
 // 与抓包完全一致的 App WebView UA（服务端校验 leadeon 标识）
-const USER_AGENT = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148/wkwebview leadeon/12.5.2/CMCCIT';
+const USER_AGENT = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148/wkwebview leadeon/12.5.8/CMCCIT';
 
 
 // 主函数
@@ -738,7 +738,7 @@ async function exchangeSession(user, entryUrl) {
         cityCode: user.cityCode || '0731',
         userCheckId: user.userCheckId,
         carrierOperator: user.carrierOperator || '002',
-        appVersionCode: user.appVersionCode || '12.5.2',
+        appVersionCode: user.appVersionCode || '12.5.8',
         took: randomInt(120, 900),
     };
 

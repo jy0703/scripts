@@ -13,7 +13,7 @@
 # 一个模块：抓取（进活动页即触发，含设备 cookie 收割）+ 定时都在 rewrite/surge/cmcc_sevenday_prize.sgmodule 里
 
 [Script]
-中国移动抓活动参数 = type=http-request,pattern=^https?:\/\/dev\.coc\.10086\.cn\/coc\/(web6\/dailyLoginEvent(?!\/assets)|activities\/prize\/(drawDayNum|consecutiveClockInQuery)),requires-body=1,max-size=0,timeout=60,script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_sevenday_prize.js,script-update-interval=0
+中国移动抓活动参数 = type=http-request,pattern=^https?:\/\/dev\.coc\.10086\.cn\/coc\/(web6\/dailyLoginEvent(?!\/assets)|activities\/prize\/(drawDayNum|consecutiveClockInQuery|clockIn|templatePrize)),requires-body=1,max-size=0,timeout=60,script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_sevenday_prize.js,script-update-interval=0
 中国移动抓七日金额 = type=http-response,pattern=^https?:\/\/dev\.coc\.10086\.cn\/coc\/web6\/dailyLoginEvent\/assets\/index-,requires-body=1,max-size=2097152,timeout=60,script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_sevenday_prize.js,script-update-interval=0
 
 移动七日夺宝 = type=cron,cronexp="5 8 * * *",wake-system=1,timeout=600,script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_sevenday_prize.js,script-update-interval=0
@@ -25,7 +25,7 @@ hostname = %APPEND% dev.coc.10086.cn
 
 [Script]
 cron "5 8 * * *" script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_sevenday_prize.js, timeout=600, tag=移动七日夺宝
-http-request ^https?:\/\/dev\.coc\.10086\.cn\/coc\/(web6\/dailyLoginEvent(?!\/assets)|activities\/prize\/(drawDayNum|consecutiveClockInQuery)) script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_sevenday_prize.js,requires-body=true,timeout=60,tag=移动抓活动参数
+http-request ^https?:\/\/dev\.coc\.10086\.cn\/coc\/(web6\/dailyLoginEvent(?!\/assets)|activities\/prize\/(drawDayNum|consecutiveClockInQuery|clockIn|templatePrize)) script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_sevenday_prize.js,requires-body=true,timeout=60,tag=移动抓活动参数
 http-response ^https?:\/\/dev\.coc\.10086\.cn\/coc\/web6\/dailyLoginEvent\/assets\/index- script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_sevenday_prize.js,requires-body=true,timeout=60,tag=移动抓七日金额
 
 [Mitm]
@@ -34,7 +34,7 @@ hostname = dev.coc.10086.cn
 --------------- Quantumult X 配置 ---------------
 
 [rewrite_local]
-^https?:\/\/dev\.coc\.10086\.cn\/coc\/(web6\/dailyLoginEvent(?!\/assets)|activities\/prize\/(drawDayNum|consecutiveClockInQuery)) url script-request-body https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_sevenday_prize.js
+^https?:\/\/dev\.coc\.10086\.cn\/coc\/(web6\/dailyLoginEvent(?!\/assets)|activities\/prize\/(drawDayNum|consecutiveClockInQuery|clockIn|templatePrize)) url script-request-body https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_sevenday_prize.js
 ^https?:\/\/dev\.coc\.10086\.cn\/coc\/web6\/dailyLoginEvent\/assets\/index- url script-response-body https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_sevenday_prize.js
 
 [task_local]
@@ -59,12 +59,13 @@ const DEFAULT_CFG = {
     pageId: '2090341662452445184',
     clockInRewards: ['1.0', '0.6', '0.5', '0.5', '0.6', '0.7', '1.1'], // 七日金额表只在页面包里，接口不回
     clockInTotal: '5',                        // 集满后的话费券面额
+    cocEnVersion: '1586234121417629696',      // 打卡请求头 coc-en-version：页面 service chunk 写死，H5 一发版就变，抓包自动覆盖
 };
 // 已知失效的历史活动号：活动换期后，boxjs 里旧的抓包覆盖不能继续压过新默认值
 const STALE_IDS = new Set(['2110928691993350144', '2110926553960751104']);
 const LEDGER_KEY = 'cmcc_sevenday_prize_ledger';   // 当日打卡账本：只防重复提交，落地仍以服务端日期列表为准
 const CFG_KEY = 'cmcc_sevenday_prize_cfg';
-const UA_H5 = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148/wkwebview leadeon/12.5.7/CMCCIT';  // HAR[507/508] 真机值（原 12.5.6）
+const UA_H5 = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148/wkwebview leadeon/12.5.8/CMCCIT';  // HAR[507/508] 真机值（原 12.5.6/12.5.7）
 const AUTOLOGIN_KEY = 'cmcc_autologin_data';
 // 取凭证网关：与 cmcc_sign 共用同一份配置
 const TOOLS_API = (getEnv('TOOLS_API', '@tools.address') || '').replace(/\/+$/, '');
@@ -222,11 +223,17 @@ async function fetchUserToken(autologin) {
     throw new Error(`换 User-Token 失败：${why}`);
 }
 
-// 手机号：换票返回的号码优先，其次 cmcc_sevenday_prize_phone，最后从 cmcc_data 的 userCheckId 还原
+// 手机号：换票那次的号码优先（打卡 payload 的 account 必须和 User-Token 同一个号），
+// 其次 cmcc_sevenday_prize_phone，最后从 cmcc_data 的 userCheckId 还原。
+// 早期是 boxjs 手填优先：多号场景下手填的是另一个号，拿 A 的 token 打 B 的号，风控必拒（code=10）
 function phoneOfUser() {
+    const tokenPhone = String(($.user && $.user.phone) || '').replace(/\D/g, '');
     const direct = String(getEnv('cmcc_sevenday_prize_phone') || '').replace(/\D/g, '');
+    if (/^1\d{10}$/.test(direct) && /^1\d{10}$/.test(tokenPhone) && direct !== tokenPhone) {
+        $.log(`[凭证] ⚠️ boxjs 手填号码 ${direct.slice(0, 3)}****${direct.slice(7)} 与本次 User-Token 的号码 ${tokenPhone.slice(0, 3)}****${tokenPhone.slice(7)} 不一致，按 token 的号码打卡`);
+    }
+    if (/^1\d{10}$/.test(tokenPhone)) return tokenPhone;
     if (/^1\d{10}$/.test(direct)) return direct;
-    if ($.user && /^1\d{10}$/.test(String($.user.phone || ''))) return $.user.phone;
     const arr = $.toObj($.getdata('cmcc_data'), []) || [];
     for (const u of Array.isArray(arr) ? arr : []) {
         if (u && u.userCheckId) {
@@ -251,6 +258,9 @@ async function clockInToday() {
     if (!phone) throw new Error('拿不到手机号：boxjs 填 cmcc_sevenday_prize_phone，或让 cmcc_data 里有该账号');
     const c = await gatewayTools('/api/cmcc/clockin', {
         lotteryId: cfg.clockInActivityId, account: phone, pageId: cfg.pageId, touchCode: cfg.touchCode,
+        // page 必须给：wasm 里的 location.href 就是它，不给的话密文里是 .../dailyLoginEvent/（无 index 无参数），
+        // 而请求头 Referer 是 .../index?pageId=…&channelId=…，同一个"页面"两个形态，风控一眼看出是拼的
+        page: pageUrl(), enVersion: cfg.cocEnVersion,
         userToken: $.user && $.user.token, zw: getEnv('cmcc_sevenday_prize_zw') || undefined, gdp: GDP_COOKIES,
     });
     if (!c || (!c.cocEnContent && !c.cocAurora)) throw new Error(`网关没出打卡密文：${(c && (c.error || c.message)) || '响应为空'}`);
@@ -258,8 +268,9 @@ async function clockInToday() {
     // 风控参数缺口提示：网关检测到 _zw/deviceToken 形态问题时透传，明确告知而不伪造
     for (const w of (Array.isArray(c.warnings) ? c.warnings : [])) $.log(`[风控提示] ⚠️ ${w}`);
     if ($.is_debug) $.log(`[打卡密文] aurora=${String(c.cocAurora).length} content=${String(c.cocEnContent).length} gdt=${$.toStr(c.gdt || {}, '{}')}`);
-    // 头腿的 jar：优先用 boxjs 配的真机抓包值；没配就用网关按手机号现造的（gdtJar 与密文内 document.cookie 同源）
-    const jar = GDP_COOKIES.length ? GDP_COOKIES : (c.gdpJar || []);
+    // 头腿的 jar 直接用网关回传那串（已含 _zw 且顺序与密文内 document.cookie 同源）：
+    // 早期这里再按 GDP_COOKIES 拼一次，会拼出一份和密文不一致的头腿
+    const jar = (Array.isArray(c.gdpJar) ? c.gdpJar : []).filter(x => !/^User-Token=/.test(x));
     const cookie = ['User-Token=' + ($.user && $.user.token), ...jar].join('; ');
     const r = await cocPost('/coc/activities/prize/clockIn', { cocEnContent: c.cocEnContent }, { 'coc-aurora': c.cocAurora, 'coc-en-version': c.cocEnVersion, cookie });
     if ($.is_debug || String(r.code) !== '0') $.log(`[打卡回包] ${explainCode(r.code, r.message)} data=${$.toStr(r.data || {}, '{}')}`);
@@ -463,7 +474,8 @@ async function runAccount(account) {
     }
 }
 
-// 抓活动参数：页面 URL 给 pageId/channelId，两个查询接口给 activityId，活动包体给七日金额表
+// 抓活动参数：页面 URL 给 pageId/channelId，三个业务接口给 activityId，活动包体给七日金额表，
+// 打卡请求头给 coc-en-version（H5 发版就变，抓不到就会拿旧版号去撞风控）
 function GetCfg() {
     try {
         const req = $request || {};
@@ -473,8 +485,13 @@ function GetCfg() {
             const m = new RegExp('[?&]' + name + '=([^&#]+)').exec(url);
             return m ? decodeURIComponent(m[1]) : '';
         };
-        if (/\/coc\/activities\/prize\/drawDayNum/.test(url)) patch = { drawActivityId: bodyId(req) };
+        if (/\/coc\/activities\/prize\/(drawDayNum|templatePrize)/.test(url)) patch = { drawActivityId: bodyId(req) };
         else if (/consecutiveClockInQuery/.test(url)) patch = { clockInActivityId: bodyId(req) };
+        else if (/\/coc\/activities\/prize\/clockIn/.test(url)) {
+            // 真机打卡请求是 coc-en-version 的唯一真值来源，形态不对就不写（宁可用内置值，也不写脏值）
+            const ver = hdrOf(req.headers, 'coc-en-version');
+            patch = Object.assign({ clockInActivityId: bodyId(req) }, /^\d{10,20}$/.test(ver) ? { cocEnVersion: ver } : {});
+        }
         else if (/\/coc\/web6\/dailyLoginEvent\/assets\/index-/.test(url)) patch = rewardsOf(String((typeof $response !== 'undefined' && $response.body) || ''));
         else if (/\/coc\/web6\/dailyLoginEvent\//.test(url)) patch = { pageId: query('pageId'), touchCode: query('channelId') };
         if (patch) saveCfg(patch);
@@ -482,6 +499,13 @@ function GetCfg() {
     } catch (e) {
         $.log('❌ 活动参数获取失败'), $.log(e);
     }
+}
+
+// 抓包客户端给的头名大小写不统一（Surge/Loon 小写、QX 原样），统一按小写查
+function hdrOf(hs, name) {
+    const key = String(name).toLowerCase();
+    for (const k of Object.keys(hs || {})) if (String(k).toLowerCase() === key) return String(hs[k] == null ? '' : hs[k]).trim();
+    return '';
 }
 
 // 顺带收割设备 cookie：App 打开活动页的请求头里自带 _zw_kvani5r（ZWRisk，生成不了只能抓）与 gdp_*，
@@ -497,7 +521,13 @@ function harvestDeviceCookies(req, url) {
         pushDaidai({ boxjs: [['cmcc_sevenday_prize_zw', zw]] });
         $.log(`[抓取] _zw_kvani5r 已更新（${zw.length} 字符）→ cmcc_sevenday_prize_zw`);
     }
-    const gdps = ck.split(/;\s*/).filter(c => /^[^=]*gdp_[a-z0-9_]+=/.test(c) && !/gdp_session_id_/.test(c));
+    // 会话 id 每次回访轮换，带旧的等于自报"同一设备的会话对不上"，整条剔掉（原正则多写一位下划线，
+    // 真名是 9e4e5fa7244c6b6e_gdp_session_id，一条都没拦住）；剩下的按"密文前五"排序：
+    // document.cookie 只收前 5 条，gdp_user_id 必须排最前，cs1/gio_id 紧跟
+    const rank = (c) => (/gdp_user_id=/.test(c) ? 0 : /_gdp_cs1=/.test(c) ? 1 : /_gdp_gio_id=/.test(c) ? 2 : 3);
+    const gdps = ck.split(/;\s*/)
+        .filter(c => /^[^=]*gdp_[a-z0-9_]+=/.test(c) && !/_?gdp_session_id/.test(c))
+        .sort((a, b) => rank(a) - rank(b));
     if (gdps.length) {
         const jar = gdps.join('; ');
         if ($.getdata('cmcc_sevenday_prize_gdp') !== jar) {

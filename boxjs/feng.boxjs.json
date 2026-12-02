@@ -1019,7 +1019,7 @@
           "autoGrow": true,
           "rows": 1,
           "placeholder": "",
-          "desc": "插件「捕获活动参数」写入，也可手填单项：JSON，键 drawActivityId / clockInActivityId / touchCode / pageId / clockInRewards / clockInTotal。留空用内置当期值；形状不对的项忽略并回落默认"
+          "desc": "插件「捕获活动参数」写入，也可手填单项：JSON，键 drawActivityId / clockInActivityId / touchCode / pageId / clockInRewards / clockInTotal / cocEnVersion。留空用内置当期值；形状不对的项忽略并回落默认"
         },
         {
           "id": "cmcc_sevenday_prize_phone",
@@ -1053,7 +1053,7 @@
           "name": "gdp cookie(打卡)",
           "val": "",
           "type": "text",
-          "desc": "留空=网关按手机号自动生成设备 jar；开着抓包在 App 里进一次活动页会自动填充真机值（优先级高于自动生成）"
+          "desc": "留空=网关按手机号自动生成设备 jar；开着抓包在 App 里进一次活动页会自动填充真机值（优先级高于自动生成）。顺序有讲究：_zw 打头、gdp_user_id 紧跟——wasm 的 document.cookie 采集器只收前 5 条，多出来的会直接消失在密文外；gdp_session_id 每次回访轮换，抓取时已自动剔除"
         }
       ]
     },
@@ -2163,6 +2163,46 @@
           "val": false,
           "type": "boolean",
           "desc": "逐条打印请求与响应，不含密码"
+        }
+      ]
+    },
+    {
+      "id": "xingchi_sign",
+      "name": "星驰API公益站签到",
+      "author": "@Feng",
+      "script": "https://raw.githubusercontent.com/jy0703/scripts/main/scripts/xingchi_sign.js",
+      "descs_html": [
+        "每日签到领取站内额度，具体奖励以服务端返回为准，支持多账号、NE / Node.js。",
+        "抓取：安装 Loon/Surge 插件并信任 MITM 证书；Loon 先开启捕获 Token。登录 https://xingchiapi.com/dashboard 并刷新页面，未触发时点击签到，提示获取成功后关闭 Loon 捕获。",
+        "凭证保存至 xingchi_data；按服务端用户 ID 去重，同账号重新登录会更新 Token。Token 过期需重新登录抓取，不自动刷新，不依赖 code 服务。",
+        "手动填写格式：[{&quot;token&quot;:&quot;登录Token&quot;,&quot;userName&quot;:&quot;备注&quot;}]，token 可带 Bearer 前缀。默认每日 01:00 执行。",
+        "凭证支持抓包即时推送及呆呆面板全量同步；面板运行需手动创建定时任务。"
+      ],
+      "icons": [
+        "https://raw.githubusercontent.com/jy0703/scripts/main/icons/xingchi.png",
+        "https://raw.githubusercontent.com/jy0703/scripts/main/icons/xingchi.png"
+      ],
+      "keys": [
+        "xingchi_data",
+        "xingchi_debug"
+      ],
+      "settings": [
+        {
+          "id": "xingchi_data",
+          "name": "星驰API账号数据",
+          "val": "",
+          "type": "textarea",
+          "autoGrow": true,
+          "rows": 3,
+          "placeholder": "[{\"token\":\"登录Token\",\"userName\":\"备注\"}]",
+          "desc": "抓包自动保存；也可手动填写 JSON 数组，一项一个账号，禁止公开分享真实 Token"
+        },
+        {
+          "id": "xingchi_debug",
+          "name": "调试模式",
+          "val": false,
+          "type": "boolean",
+          "desc": "打印请求与响应；日志可能包含 Token，排查完成后关闭，分享日志前请脱敏"
         }
       ]
     }

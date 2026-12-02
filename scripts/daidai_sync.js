@@ -29,7 +29,7 @@ const CREDENTIAL_CHAINS = [
     ['migu_data', 'migu_data'], ['mixc_data', 'mixc_data'], ['pingme_data', 'pingme_data'],
     ['quark_data', 'quark_data'], ['smzdm_data', 'smzdm_data'], ['tyyp_account', 'tyyp_account'],
     ['agentrouter_account', 'agentrouter_account'],
-    ['ydyp_data', 'ydyp_data'],
+    ['ydyp_data', 'ydyp_data'], ['xingchi_data', 'xingchi_data'],
     ['AIKEBANG_TOKEN', 'AIKEBANG_TOKEN'], ['HDL', 'HDL'], ['LINLI_USERKEY', '@linli.userkey'],
     ['QUANSHUI_TOKEN', 'QUANSHUI_TOKEN'], ['ZTO_TOKEN', 'ZTO_TOKEN'], ['WPS_COOKIE', 'WPS_COOKIE'],
     ['manmanbuy_users', 'manmanbuy_users'], ['manmanbuy_token', 'manmanbuy_token'],
@@ -74,7 +74,7 @@ const CONFIG_KEYS = [
     'cmcc_debug', 'cmcc_sevenday_prize_debug', 'hdl_debug', 'kuwo_debug', 'lhtj_debug',
     'linli_debug', 'manmanbuy_debug', 'migu_debug', 'milk_tea_debug', 'mixc_debug', 'nj_debug',
     'oppo_debug', 'pingme_debug', 'quanshui_debug', 'quark_debug', 'smzdm_debug', 'thyc_debug',
-    'tyyp_debug', 'wps_debug', 'ydyp_debug', 'ydyp_exchange_debug', 'yxx_debug', 'zt_debug',
+    'tyyp_debug', 'wps_debug', 'xingchi_debug', 'ydyp_debug', 'ydyp_exchange_debug', 'yxx_debug', 'zt_debug',
 ];
 
 // 主函数

@@ -1,0 +1,14 @@
+#!name=星驰API公益站签到
+#!desc=每日签到领取站内额度，支持多账号。抓取：登录 https://xingchiapi.com/dashboard 并刷新页面，未触发时点击签到；自动保存 Token，同账号重新登录会更新凭证。Token 过期需重新登录抓取，不自动刷新
+#!author=Fengzzzz
+#!homepage=https://github.com/jy0703/scripts
+#!icon=https://raw.githubusercontent.com/jy0703/scripts/main/icons/xingchi.png
+#!tag=签到,自动化
+
+[Script]
+星驰API获取Token = type=http-request,pattern=^https?:\/\/xingchiapi\.com\/api\/v1\/user\/(profile|checkin)(\?.*)?$,requires-body=0,max-size=0,timeout=600,script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/xingchi_sign.js,script-update-interval=0
+
+星驰API签到 = type=cron,cronexp="0 1 * * *",wake-system=1,timeout=600,script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/xingchi_sign.js,script-update-interval=0
+
+[MITM]
+hostname = %APPEND% xingchiapi.com
