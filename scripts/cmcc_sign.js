@@ -170,6 +170,9 @@ function gioUserUuid(seed) {
 const L3_GDP_COOKIE_ENV = getEnv('cmcc_lucky3_gdp') || '';
 function l3GdpCookie(phone) { return L3_GDP_COOKIE_ENV || `gdp_user_id=${gioencStr(gioUserUuid(phone || 'l3-anon'))}`; }
 const L3_RISK_P3_ENV = String(getEnv('cmcc_lucky3_risk_p3') || '').trim();
+// 真机 HAR（2026-12-05 #20）实测：lottery 请求头只有 phone + wasmparams，没有 gr-risk-p3。
+// 多带一个真机没有的头等于自曝形态差异，默认不发；要发须显式开 cmcc_lucky3_risk_p3_send。
+const L3_RISK_P3_SEND = isOn(getEnv('cmcc_lucky3_risk_p3_send'));
 const L3_ZW_ENV = String(getEnv('cmcc_lucky3_zw') || '').trim();
 // ---- 2026-11-28 风控令牌健康检查（只读复验，不生成设备身份；仅三日签抽奖分支使用）----
 // 依据抓包实证：c1 的 param 是设备常量（204 字符，本包三次调用逐字节一致、跨天稳定）；
@@ -1785,20 +1788,34 @@ async function l3PoolCount(cred, activityId) {
 //   wasm 内部会给 gettoken 自动带上 coc-aurora(344) 头、encryptedText 信封（均自产，无需单独实现）。
 //   网关返回 JSON.stringify([p0, p1])，直接作为 lottery 的 wasmparams 头值。
 async function l3WasmParams(cred, cookie) {
-    if (!TOOLS_API || !TOOLS_API_TOKEN) return { ok: false, why: '未配 @tools.address/@tools.token' };
-    const r = await Request({
-        url: `${TOOLS_API}/api/cmcc/wasmparams`, method: 'post',
-        headers: { 'content-type': 'application/json', 'x-token': TOOLS_API_TOKEN },
-        // 真机第二抽的 gettoken 也带着上一发下发的 JSESSIONID（同一个 WebView 会话），所以这条要透传给网关
-        body: { phone: cred, url: L3_PAGE_URL, ua: USER_AGENT, fetchHeaders: cookie ? { cookie } : undefined },
-        _timeout: 30000,
-        _httpTimeout: 30000,   // 网关要现跑 wasm + 真发 gettoken，Loon 默认 10s 不够（否则 LNHTTPClientDomain Code=1 超时）
-    });
-    const arr = r && r.wasmparams;
-    if (!Array.isArray(arr) || arr.length !== 2 || !arr[0] || !arr[1]) {
-        return { ok: false, why: String((r && (r.error || r.message)) || '网关未返回 wasmparams').slice(0, 60) };
+    if (!TOOLS_API || !TOOLS_API_TOKEN) return { ok: false, why: '未配 @tools.address/@tools.token（wasmparams 只能由网关跑 wasm 产出）' };
+    let last = '';
+    // 重试一次：网关要现跑 wasm + 发 gettoken，冷启动容易超时；wasmparams 每发都是新 key，
+    // 还没发出去就重试没有业务副作用。
+    for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+            const r = await Request({
+                url: `${TOOLS_API}/api/cmcc/wasmparams`, method: 'post',
+                headers: { 'content-type': 'application/json', 'x-token': TOOLS_API_TOKEN },
+                // 真机第二抽的 gettoken 也带着上一发下发的 JSESSIONID（同一个 WebView 会话），所以这条要透传给网关
+                body: { phone: cred, url: L3_PAGE_URL, ua: USER_AGENT, fetchHeaders: cookie ? { cookie } : undefined },
+                _timeout: 30000,
+                _httpTimeout: 30000,   // 网关要现跑 wasm + 真发 gettoken，Loon 默认 10s 不够（否则 LNHTTPClientDomain Code=1 超时）
+            });
+            const arr = r && r.wasmparams;
+            if (Array.isArray(arr) && arr.length === 2 && arr[0] && arr[1]) {
+                // 真机 g_dt 会失败（checkData/sync 上报 WASM_DT_ERROR、gettoken 回 data:null）但抽奖照样成功，
+                // 网关跑出来的 dtError 只作记录，不影响这次抽奖。
+                if (r.dtError) $.log(`[三日签·wasmparams] g_dt 未取到令牌（${String(r.dtError).slice(0, 60)}），wasmparams 仍已产出，按真机行为继续`);
+                return { ok: true, header: JSON.stringify(arr) };
+            }
+            last = String((r && (r.error || r.message)) || '网关未返回 wasmparams').slice(0, 80);
+        } catch (e) {
+            last = shortMsg((e && e.message) || e);
+        }
+        if (attempt === 0) await $.wait(800);
     }
-    return { ok: true, header: JSON.stringify(arr) };
+    return { ok: false, why: last || '网关未返回 wasmparams' };
 }
 
 // 抽奖这一路的 cookie 形态（2026-11-28 抓包实测）：
@@ -1881,9 +1898,13 @@ async function l3Draw(cred, pool, sessionId, gdpCookie, sess) {
     if (!pool || !Number.isSafeInteger(pool.id) || pool.id <= 0) return { ok: false, why: '奖池编号无效' };
     const p = await l3WasmParams(cred, l3CookieOf(sess, gdpCookie) || undefined);
     if (!p.ok) return { ok: false, why: `wasmparams: ${p.why}` };
+    // wtAcId 真机是页面级 UUID（HAR #20: e741cb80-f132-4048-bed6-ca4537a8d79c），不是 JSESSIONID。
+    // Java 的 JSESSIONID 是纯大写十六进制，形态完全对不上；拿它填 wtAcId 等于自曝非真机。
+    const wtAcId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(sessionId || ''))
+        ? String(sessionId) : coc3Uuid();
     const body = {
         activityId: pool.id, channelNo: SEED_CHANNEL, referer: L3_DRAW_REFER,
-        wtAc: L3_DRAW_WTAC_MAP[pool.id] || L3_DRAW_WTAC, wtAcId: sessionId || coc3Uuid(), manualReceive: true,
+        wtAc: L3_DRAW_WTAC_MAP[pool.id] || L3_DRAW_WTAC, wtAcId, manualReceive: true,
     };
     const cookie = l3CookieOf(sess, gdpCookie);
     const extra = {
@@ -1892,8 +1913,9 @@ async function l3Draw(cred, pool, sessionId, gdpCookie, sess) {
         'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty',
         priority: 'u=3, i',
     };
-    // 抓到就带上（真机必带），没抓到不再拦着不发——带上也照样被拒。动态读当前生效令牌（runLucky3 先复验后抽奖）
-    const p3now = l3P3Current();
+    // 真机 #20 请求头里没有 gr-risk-p3（只有 phone + wasmparams），所以默认不发。
+    // 想试"补齐形态"要显式开 cmcc_lucky3_risk_p3_send；动态读当前生效令牌（runLucky3 先复验后抽奖）
+    const p3now = L3_RISK_P3_SEND ? l3P3Current() : '';
     if (p3now) extra['gr-risk-p3'] = p3now;
     let result;
     try { result = await coc3Post(cred, '/cmpp-manage/lottery/lottery', body, L3_DRAW_REFERER, extra, true, 45000); }
@@ -2032,9 +2054,9 @@ async function runLucky3(user) {
         }
         // 网关或 wasmparams 取不到时退回手动提示，不能把"没抽成"说成"抽了没中"
         const tail = won ? '（中奖待确认：请到 App 活动页「确认收下」，脚本不自动领取）'
-            : risk ? (L3_RISK_P3_ENV
-                ? '（风控拒绝：已带真机 gr-risk-p3 仍被拒，问题不在这个头，需在 App 里重新过一遍验证）'
-                : '（风控拒绝且本地没有 gr-risk-p3：开「捕获抽奖身份」在 App 里真实抽一次把令牌收下来）')
+            : risk ? (L3_RISK_P3_SEND
+                ? '（风控拒绝：已按开关带上 gr-risk-p3 仍被拒，问题不在这个头，需在 App 里重新过一遍验证）'
+                : '（风控拒绝：真机 HAR 显示该头本就不发，保持不发才与真机同形态；如在 App 里也抽不动，需人工过验证）')
                 : spent ? '（次数已被消费/资格不足：可能并发抽奖已消耗，本次未重复请求，以 App 记录为准）'
                 : stop ? `（已停手：${stop}）` : '';
         drawPart = got.length ? `｜抽奖请求返回 ${got.length} 次：${got.join('、')}${tail}`
