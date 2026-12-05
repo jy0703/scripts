@@ -1,30 +1,34 @@
 #!name = 中国移动 · 活动页 key 捕获取证
-#!desc = 对 dev.coc.10086.cn 活动页 HTML/JS 注入 hook，捕获 wasm 链路使用的 AES 会话密钥（32B key / 12B IV），经 X-CMCC-K、X-CMCC-IV 请求头泄漏到 Loon 日志。覆盖七日打卡（wheel_bg.wasm）与 coc3 抽奖/三日签（wheel_bg_coc3-0.0.8.wasm）两条链路。仅供学术研究，不获取服务端私钥。
+#!desc = 对 dev.coc.10086.cn 活动页 HTML/JS 注入 hook，捕获 wasm 链路使用的 AES 会话密钥（32B key / 12B IV），以系统通知 + 请求头双通道输出。覆盖七日打卡（wheel_bg.wasm）与 coc3 抽奖/三日签（wheel_bg_coc3-0.0.8.wasm）两条链路。仅供学术研究，不获取服务端私钥。
 #!author = jy0703
 #!system = iOS
 #!icon = https://raw.githubusercontent.com/jy0703/scripts/main/icons/cmcc.png
-#!version = 1.2.0
+#!version = 1.3.0
 #!date = 2026-12-05
 
 [Argument]
 EnableInject = switch,true,tag=[注入] 启用注入,desc=总开关；关闭则原样放行所有响应，不注入任何 hook
-LeakHeader = switch,true,tag=[泄漏] 附加 X-CMCC-K 头,desc=把捕获的 key/iv 附加到后续 .10086.cn 请求头（Loon 请求日志可见）；关闭则仅 console.log
+NotifyKey = switch,true,tag=[通知] key 捕获后发系统通知,desc=同一 key 只通知一次；关闭则仅保留请求头泄漏
+LeakHeader = switch,true,tag=[泄漏] 附加 X-CMCC-K 头,desc=把捕获的 key/iv 附加到同源请求头，供通知脚本读取；关闭则仅 console.log
 HookWasm = switch,true,tag=[泄漏] 包装 wasm roto/g_dt,desc=包装 WebAssembly 导出截获 roto/g_dt/roto_simple 入参明文片段
 
 [Script]
+# ── 请求阶段：读取 key 头 → 发通知 → 删头 ──
+request if ${url} ~= /^https?:\/\/dev\.coc\.10086\.cn\/.*$/i then script("https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_notify.js?v=2026120501", {${NotifyKey}}) with tag="[中国移动]key-通知", timeout=10
+
 # ── 七日打卡 dailyLoginEvent（wheel_bg.wasm）──
-response if ${url} ~= /^https:\/\/dev\.coc\.10086\.cn\/coc\/web6\/dailyLoginEvent\/\??.*$/i then script("https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_key_capture.js?v=2026120500", {${EnableInject}, ${LeakHeader}, ${HookWasm}}) with tag="[中国移动]key-打卡页", timeout=10, requires_body=true
-response if ${url} ~= /^https:\/\/dev\.coc\.10086\.cn\/coc\/web6\/dailyLoginEvent\/assets\/.*\.js(?:\?.*)?$/i then script("https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_key_capture.js?v=2026120500", {${EnableInject}, ${LeakHeader}, ${HookWasm}}) with tag="[中国移动]key-打卡assets", timeout=10, requires_body=true
+response if ${url} ~= /^https:\/\/dev\.coc\.10086\.cn\/coc\/web6\/dailyLoginEvent\/\??.*$/i then script("https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_key_capture.js?v=2026120501", {${EnableInject}, ${LeakHeader}, ${HookWasm}}) with tag="[中国移动]key-打卡页", timeout=10, requires_body=true
+response if ${url} ~= /^https:\/\/dev\.coc\.10086\.cn\/coc\/web6\/dailyLoginEvent\/assets\/.*\.js(?:\?.*)?$/i then script("https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_key_capture.js?v=2026120501", {${EnableInject}, ${LeakHeader}, ${HookWasm}}) with tag="[中国移动]key-打卡assets", timeout=10, requires_body=true
 
 # ── coc3 抽奖 / 三日签 rightsmarket-h5-canvas（wheel_bg_coc3-0.0.8.wasm）──
-response if ${url} ~= /^https:\/\/dev\.coc\.10086\.cn\/coc3\/canvas\/.*$/i then script("https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_key_capture.js?v=2026120500", {${EnableInject}, ${LeakHeader}, ${HookWasm}}) with tag="[中国移动]key-coc3页面", timeout=10, requires_body=true
-response if ${url} ~= /^https:\/\/dev\.coc\.10086\.cn\/coc3\/.*\.(?:js|html)(?:\?.*)?$/i then script("https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_key_capture.js?v=2026120500", {${EnableInject}, ${LeakHeader}, ${HookWasm}}) with tag="[中国移动]key-coc3资源", timeout=10, requires_body=true
+response if ${url} ~= /^https:\/\/dev\.coc\.10086\.cn\/coc3\/canvas\/.*$/i then script("https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_key_capture.js?v=2026120501", {${EnableInject}, ${LeakHeader}, ${HookWasm}}) with tag="[中国移动]key-coc3页面", timeout=10, requires_body=true
+response if ${url} ~= /^https:\/\/dev\.coc\.10086\.cn\/coc3\/.*\.(?:js|html)(?:\?.*)?$/i then script("https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_key_capture.js?v=2026120501", {${EnableInject}, ${LeakHeader}, ${HookWasm}}) with tag="[中国移动]key-coc3资源", timeout=10, requires_body=true
 
 # ── coc3 wheel 胶水（wheel-0.0.8.js，wasm 加载器所在）──
-response if ${url} ~= /^https:\/\/res\.coc\.10086\.cn\/res\/cdn\/coc1-online\/fixedPath\/coc3\/WASM\/.*\.js(?:\?.*)?$/i then script("https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_key_capture.js?v=2026120500", {${EnableInject}, ${LeakHeader}, ${HookWasm}}) with tag="[中国移动]key-coc3wheel", timeout=10, requires_body=true
+response if ${url} ~= /^https:\/\/res\.coc\.10086\.cn\/res\/cdn\/coc1-online\/fixedPath\/coc3\/WASM\/.*\.js(?:\?.*)?$/i then script("https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_key_capture.js?v=2026120501", {${EnableInject}, ${LeakHeader}, ${HookWasm}}) with tag="[中国移动]key-coc3wheel", timeout=10, requires_body=true
 
 # ── 兜底：coc.10086.cn 全站 JS/HTML ──
-response if ${url} ~= /^https?:\/\/.*\.coc\.10086\.cn\/.*\.(?:js|html)(?:\?.*)?$/i then script("https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_key_capture.js?v=2026120500", {${EnableInject}, ${LeakHeader}, ${HookWasm}}) with tag="[中国移动]key-coc全站", timeout=10, requires_body=true
+response if ${url} ~= /^https?:\/\/.*\.coc\.10086\.cn\/.*\.(?:js|html)(?:\?.*)?$/i then script("https://raw.githubusercontent.com/jy0703/scripts/main/scripts/cmcc_key_capture.js?v=2026120501", {${EnableInject}, ${LeakHeader}, ${HookWasm}}) with tag="[中国移动]key-coc全站", timeout=10, requires_body=true
 
 [MITM]
 hostname = dev.coc.10086.cn, *.coc.10086.cn, res.coc.10086.cn, jiguang.coc.10086.cn

@@ -93,7 +93,8 @@
       // 泄漏: key / iv 各一个头, fetch 与 XHR 都挂
       "try{var of=window.fetch;if(of)window.fetch=function(inp,init){",
       "var u=typeof inp==='string'?inp:(inp&&inp.url)||String(inp);",
-      "try{if(/coc\\.10086\\.cn/.test(u)){init=init||{};var hd=init.headers?new Headers(init.headers):new Headers();",
+      // 只挂同源请求: 跨域自定义头会触发预检, 反而把页面搞坏
+      "try{if(/^https?:\\/\\/dev\\.coc\\.10086\\.cn\\//.test(u)){init=init||{};var hd=init.headers?new Headers(init.headers):new Headers();",
       "if(window.__cmccK.lastKey&&!hd.has('X-CMCC-K'))hd.set('X-CMCC-K',window.__cmccK.lastKey);",
       "if(window.__cmccK.lastIv&&!hd.has('X-CMCC-IV'))hd.set('X-CMCC-IV',window.__cmccK.lastIv);",
       "init.headers=hd}}catch(e){}",
@@ -101,7 +102,7 @@
       "try{var xo=XMLHttpRequest.prototype.open,xs=XMLHttpRequest.prototype.send;",
       "XMLHttpRequest.prototype.open=function(m,u){this.__u=u;return xo.apply(this,arguments)};",
       "XMLHttpRequest.prototype.send=function(b){",
-      "try{if(this.__u&&/coc\\.10086\\.cn/.test(this.__u)){",
+      "try{if(this.__u&&/^https?:\\/\\/dev\\.coc\\.10086\\.cn\\//.test(this.__u)){",
       "if(window.__cmccK.lastKey)this.setRequestHeader('X-CMCC-K',window.__cmccK.lastKey);",
       "if(window.__cmccK.lastIv)this.setRequestHeader('X-CMCC-IV',window.__cmccK.lastIv);",
       "}}catch(e){}",
