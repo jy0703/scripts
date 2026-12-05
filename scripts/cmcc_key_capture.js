@@ -1,13 +1,18 @@
 /*
  脚本名称: 中国移动 · 活动页 key 捕获取证 (CMCC Key Capture)
- 脚本说明: 对 dev.coc.10086.cn 活动页 HTML/JS 响应注入 hook, 捕获 wasm roto
-           链路使用的 AES key (crypto.getRandomValues len=8 -> 16 hex), 经
-           console.log 与自定义头 X-CMCC-K 泄漏, 供 Web Inspector / Loon 日志回读。
-           仅用于学术研究, 不获取服务端私钥 (RSA 私钥只存在于服务端)。
- 更新日期: 2026-12-02
+ 脚本说明: 对 dev.coc.10086.cn 活动页 HTML/JS 注入 hook, 捕获 wasm roto 链路
+           使用的 AES 会话密钥, 经 console.log 与自定义请求头泄漏,
+           供 Loon 日志 / Web Inspector 回读, 用于离线复算定位明文差。
+           覆盖两条链路:
+             · 七日打卡 dailyLoginEvent (wheel_bg.wasm)
+             · coc3 抽奖/三日签 rightsmarket-h5-canvas (wheel_bg_coc3-0.0.8.wasm)
+           两份 wasm 共用同一个随机数出口 globalThis.crypto.getRandomValues,
+           故 JS 层单点 hook 即可全部覆盖。
+           仅用于学术研究; 不获取服务端 RSA 私钥 (私钥只存在于服务端)。
+ 更新日期: 2026-12-05
  开关(通过 Loon [Argument] 传入 $argument):
    EnableInject  (默认 true)  是否注入 hook; false = 原样放行响应
-   LeakHeader    (默认 true)  是否附加 X-CMCC-K 泄漏头 (fetch/XHR)
+   LeakHeader    (默认 true)  是否附加 X-CMCC-K / X-CMCC-IV 泄漏头
    HookWasm      (默认 true)  是否包装 WebAssembly roto/g_dt 导出
 ------------------------------------------
 */
@@ -48,7 +53,6 @@
   var LeakHeader = boolOf("LeakHeader", true);
   var HookWasm = boolOf("HookWasm", true);
   if (!EnableInject) {
-    // 总开关关闭：原样放行
     $done({});
     return;
   }
@@ -56,17 +60,23 @@
   // ---------- 按开关组装 hook（注入到页面的代码在浏览器内运行） ----------
   var hookLines = [
     ";(function(){",
-    "if(window.__cmccK){return}window.__cmccK={keys:[],wasm:[],armed:true};",
+    "if(window.__cmccK){return}window.__cmccK={draws:[],wasm:[],armed:true,lastKey:null,lastIv:null};",
     "function hx(u8){var s='',i;for(i=0;i<u8.length;i++){s+=(u8[i]<16?'0':'')+u8[i].toString(16)}return s}",
-    // hook getRandomValues: len=8 -> AES key (16 hex)
+    // 单点 hook: wasm 的 __wbg_getRandomValues 最终调回这里
+    // 记录全部 draw; 32 字节 = AES-256-GCM key, 12 字节 = IV
     "try{var g=crypto.getRandomValues.bind(crypto);",
     "crypto.getRandomValues=function(a){var r=g(a);",
-    "try{if(a&&(a.length===8||a.length===16)){var h=hx(a);window.__cmccK.last=h;window.__cmccK.keys.push({t:Date.now(),len:a.length,hex:h});console.log('[CMCC-K] len='+a.length+' hex='+h)}}catch(e){}",
+    "try{if(a&&a.length){var h=hx(a);",
+    "window.__cmccK.draws.push({t:Date.now(),len:a.length,hex:h});",
+    "if(a.length===32){window.__cmccK.lastKey=h;console.log('[CMCC-KEY] len=32 hex='+h)}",
+    "else if(a.length===12){window.__cmccK.lastIv=h;console.log('[CMCC-IV] len=12 hex='+h)}",
+    "else if(a.length===8||a.length===16){window.__cmccK.lastKey=h;console.log('[CMCC-KEY] len='+a.length+' hex='+h)}",
+    "}}catch(e){}",
     "return r}}catch(e){console.log('[CMCC-K] grv hook failed')}"
   ];
   if (HookWasm) {
     hookLines = hookLines.concat([
-      // wrap Wasm exports roto/g_dt
+      // wrap Wasm exports roto/g_dt/roto_simple
       "try{function wrap(ex){if(!ex)return;Object.keys(ex).forEach(function(k){",
       "if(/roto|g_dt/.test(k)&&typeof ex[k]==='function'){var f=ex[k].bind?ex[k].bind(ex):ex[k];",
       "ex[k]=function(){var a=Array.prototype.slice.call(arguments).map(function(x){return typeof x==='string'?{s:x.length,h:x.slice(0,160)}:{t:typeof x}});",
@@ -80,16 +90,21 @@
   }
   if (LeakHeader) {
     hookLines = hookLines.concat([
-      // leak via fetch header
+      // 泄漏: key / iv 各一个头, fetch 与 XHR 都挂
       "try{var of=window.fetch;if(of)window.fetch=function(inp,init){",
       "var u=typeof inp==='string'?inp:(inp&&inp.url)||String(inp);",
-      "try{if(/coc\\.10086\\.cn/.test(u)&&window.__cmccK.last){init=init||{};var hd=init.headers?new Headers(init.headers):new Headers();",
-      "if(!hd.has('X-CMCC-K'))hd.set('X-CMCC-K',window.__cmccK.last);init.headers=hd}}catch(e){}",
+      "try{if(/coc\\.10086\\.cn/.test(u)){init=init||{};var hd=init.headers?new Headers(init.headers):new Headers();",
+      "if(window.__cmccK.lastKey&&!hd.has('X-CMCC-K'))hd.set('X-CMCC-K',window.__cmccK.lastKey);",
+      "if(window.__cmccK.lastIv&&!hd.has('X-CMCC-IV'))hd.set('X-CMCC-IV',window.__cmccK.lastIv);",
+      "init.headers=hd}}catch(e){}",
       "return of.call(this,inp,init)}}catch(e){}",
-      // leak via XHR header
       "try{var xo=XMLHttpRequest.prototype.open,xs=XMLHttpRequest.prototype.send;",
       "XMLHttpRequest.prototype.open=function(m,u){this.__u=u;return xo.apply(this,arguments)};",
-      "XMLHttpRequest.prototype.send=function(b){try{if(this.__u&&/coc\\.10086\\.cn/.test(this.__u)&&window.__cmccK.last){this.setRequestHeader('X-CMCC-K',window.__cmccK.last)}}catch(e){}",
+      "XMLHttpRequest.prototype.send=function(b){",
+      "try{if(this.__u&&/coc\\.10086\\.cn/.test(this.__u)){",
+      "if(window.__cmccK.lastKey)this.setRequestHeader('X-CMCC-K',window.__cmccK.lastKey);",
+      "if(window.__cmccK.lastIv)this.setRequestHeader('X-CMCC-IV',window.__cmccK.lastIv);",
+      "}}catch(e){}",
       "return xs.apply(this,arguments)}}catch(e){}"
     ]);
   }
