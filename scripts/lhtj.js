@@ -191,14 +191,6 @@ function CaptureLottery() {
     }
 }
 
-// ============ clock 签到回包状态判定（三态）============
-// 依据抓包 792_1796227856620.har + 前端 sign-in-prize.js：
-//   1) code === '0000' 是业务成功前提；非 0000（风控/token失效/活动未开始或结束）一律判失败
-//   2) code=0000 且 is_popup===1 → 本次发放了奖励，签到成功
-//   3) code=0000 且 is_popup!=1 → 幂等返回，今日已签到（无新奖励）
-// 注意：is_popup 字面是"是否弹奖励窗"，不是签到结果本身；前端 todayCheck 判定
-//       "今日已签到"用的是 page-info/calendar-info 的当日 sign_status===20
-//       （sign_status: 10 未签到 / 20 已签到 / 30 断签不可补）
 function judgeClock(result) {
     const code = String(result?.code ?? '');
     const data = result?.data || {};

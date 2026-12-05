@@ -1,15 +1,16 @@
 /**
  * 脚本名称：星驰API公益站签到
  * 活动规则：每日签到领取站内额度，具体奖励以服务端返回为准
- * 脚本说明：支持多账号、NE / Node.js；打开 https://xingchiapi.com/dashboard 并刷新页面抓取 Bearer Token，未触发时点击签到；Loon 需先开启捕获，抓完关闭
- * 环境变量：xingchi_data，JSON 数组 [{"token":"登录Token","userName":"备注"}]，token 可带 Bearer 前缀；xingchi_debug 调试开关
- * 备注：凭证过期需重新登录抓取；不保存账号密码、不自动刷新 Token，不依赖 code 服务
- * 更新时间：2026-12-01
+ * 脚本说明：支持多账号、NE / Node.js；打开 https://xingchiapi.com/dashboard 刷新页面抓取 Bearer Token；Token 失效时用 refresh_token 自动续期，免重复抓包
+ * 环境变量：xingchi_data，JSON 数组 [{"token":"登录Token","refresh_token":"刷新Token","userName":"备注"}]，token 可带 Bearer 前缀；xingchi_debug 调试开关
+ * refresh_token 获取：浏览器登录后在控制台执行 localStorage.getItem('refresh_token') 填入；抓包模式下刷新页面触发 /auth/refresh 也会自动写入
+ * 备注：不保存账号密码、不自动执行邮箱密码登录（站点有 Cloudflare Turnstile 人机验证），不依赖 code 服务
+ * 更新时间：2026-12-05
 
 ------------------ Surge 配置 ------------------
 
 [Script]
-星驰API获取Token = type=http-request,pattern=^https?:\/\/xingchiapi\.com\/api\/v1\/user\/(profile|checkin)(\?.*)?$,requires-body=0,max-size=0,timeout=600,script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/xingchi_sign.js,script-update-interval=0
+星驰API获取凭证 = type=http-request,pattern=^https?:\/\/xingchiapi\.com\/api\/v1\/(user\/(profile|checkin)|auth\/refresh)(\?.*)?$,requires-body=1,max-size=0,timeout=600,script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/xingchi_sign.js,script-update-interval=0
 
 星驰API签到 = type=cron,cronexp="0 1 * * *",wake-system=1,timeout=600,script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/xingchi_sign.js,script-update-interval=0
 
@@ -19,7 +20,7 @@ hostname = %APPEND% xingchiapi.com
 ------------------- Loon 配置 -------------------
 
 [Script]
-http-request ^https?:\/\/xingchiapi\.com\/api\/v1\/user\/(profile|checkin)(\?.*)?$ script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/xingchi_sign.js,requires-body=false,timeout=600,tag=星驰API获取Token
+http-request ^https?:\/\/xingchiapi\.com\/api\/v1\/(user\/(profile|checkin)|auth\/refresh)(\?.*)?$ script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/xingchi_sign.js,requires-body=true,timeout=600,tag=星驰API获取凭证
 
 cron "0 1 * * *" script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/xingchi_sign.js,timeout=600,tag=星驰API签到
 
@@ -29,7 +30,7 @@ hostname = xingchiapi.com
 --------------- Quantumult X 配置 ---------------
 
 [rewrite_local]
-^https?:\/\/xingchiapi\.com\/api\/v1\/user\/(profile|checkin)(\?.*)?$ url script-request-header https://raw.githubusercontent.com/jy0703/scripts/main/scripts/xingchi_sign.js
+^https?:\/\/xingchiapi\.com\/api\/v1\/(user\/(profile|checkin)|auth\/refresh)(\?.*)?$ url script-request-body https://raw.githubusercontent.com/jy0703/scripts/main/scripts/xingchi_sign.js
 
 [task_local]
 0 1 * * * https://raw.githubusercontent.com/jy0703/scripts/main/scripts/xingchi_sign.js, tag=星驰API签到, img-url=https://raw.githubusercontent.com/jy0703/scripts/main/icons/xingchi.png, enabled=true
@@ -47,7 +48,7 @@ $.Messages = [];
 $.daidaiTasks = [];
 
 const HOST = 'https://xingchiapi.com';
-const CAPTURE_URL = /^https?:\/\/xingchiapi\.com\/api\/v1\/user\/(profile|checkin)(\?.*)?$/;
+const CAPTURE_URL = /^https?:\/\/xingchiapi\.com\/api\/v1\/(user\/(profile|checkin)|auth\/refresh)(\?.*)?$/;
 const USER_AGENT = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Mobile/15E148 Safari/604.1';
 
 
@@ -68,26 +69,89 @@ async function GetCookie() {
     try {
         if (String($request.method).toUpperCase() === 'OPTIONS' || !CAPTURE_URL.test($request.url)) return;
         const header = ObjectKeys2LowerCase($request.headers);
+        const ua = header['user-agent'] || USER_AGENT;
+        // /auth/refresh 请求体携带 refresh_token；抓包脚本先于浏览器请求执行，立即换取新 token 对并保存
+        if (/\/auth\/refresh/.test($request.url)) {
+            const body = $.toObj($request.body) || {};
+            const rt = normalizeToken(body.refresh_token);
+            if (!rt) return;
+            const fresh = await requestRefresh(rt, ua);
+            await saveFreshAccount(fresh, ua, '获取凭证成功');
+            return;
+        }
         const token = normalizeToken(header.authorization);
         if (!token || !/^Bearer\s+/i.test(header.authorization || '')) return;
-        const user = { token, ua: header['user-agent'] || USER_AGENT };
-        const profile = await apiRequest(user, '/profile');
+        const user = { token, ua };
+        const profile = await apiRequest(user, '/me');
         if (profile?.id === undefined || profile.id === null || profile.id === '') throw new Error('用户信息缺少账号 ID，未保存凭证');
         const index = $.userArr.findIndex(e => e && (String(e.id || '') === String(profile.id) || normalizeToken(e.token) === token));
         const oldData = index >= 0 ? $.userArr[index] : {};
         const newData = { ...oldData, ...user, id: String(profile.id), userName: oldData.userName || profile.username || `用户${profile.id}` };
         if (index >= 0 && $.toStr(oldData) === $.toStr(newData)) { $.log('Token 未变化，跳过写入'); return; }
         index >= 0 ? $.userArr[index] = newData : $.userArr.push(newData);
-        if (!$.setdata($.toStr($.userArr), 'xingchi_data')) throw new Error('账号数据保存失败');
-        pushDaidai({ envs: [['xingchi_data', $.toStr($.userArr)]] });
+        await persistAccounts();
         const msg = `获取 Token 成功：${newData.userName}（共 ${$.userArr.length} 个账号）`;
         $.Messages.push(msg);
         $.log(msg);
     } catch (e) {
-        const msg = `Token 获取失败：${e.message || e}`;
+        const msg = `凭证获取失败：${e.message || e}`;
         $.Messages.push(msg);
         $.log(msg);
     }
+}
+
+// 用 refresh_token 换取新 token 对；返回 { access_token, refresh_token, user }
+async function requestRefresh(refreshToken, ua) {
+    const rt = normalizeToken(refreshToken);
+    if (!rt || /\s/.test(rt)) throw new Error('缺少有效 refresh_token');
+    const response = await Request({
+        url: `${HOST}/api/v1/auth/refresh`,
+        method: 'post',
+        headers: {
+            Accept: 'application/json, text/plain, */*',
+            'Content-Type': 'application/json',
+            Origin: HOST,
+            Referer: `${HOST}/dashboard`,
+            'Accept-Language': 'zh',
+            'User-Agent': ua || USER_AGENT
+        },
+        body: { refresh_token: rt },
+        _respType: 'all'
+    });
+    if (!response) throw new Error('续期接口无响应');
+    const httpStatus = Number(response.statusCode || response.status);
+    const body = typeof response.body === 'string' ? $.toObj(response.body) : response.body;
+    if (!body || typeof body !== 'object') throw new Error(`续期接口返回非 JSON（HTTP ${httpStatus || '未知'}）`);
+    if (httpStatus < 200 || httpStatus >= 300 || body.code !== 0) throw new Error(body.message || body.msg || `续期失败（HTTP ${httpStatus || '未知'}，code=${body.code}）`);
+    if (!body.data?.access_token) throw new Error('续期响应缺少 access_token');
+    return body.data;
+}
+
+// 将续期得到的 token 对按用户 ID 合并进账号列表（不存在则新增）
+async function saveFreshAccount(fresh, ua, action) {
+    const id = fresh?.user?.id;
+    if (id === undefined || id === null || id === '') throw new Error('续期响应缺少账号 ID，未保存凭证');
+    const index = $.userArr.findIndex(e => e && String(e.id || '') === String(id));
+    const oldData = index >= 0 ? $.userArr[index] : {};
+    const newData = {
+        ...oldData,
+        token: fresh.access_token,
+        refresh_token: fresh.refresh_token || oldData.refresh_token,
+        ua: oldData.ua || ua,
+        id: String(id),
+        userName: oldData.userName || fresh.user?.username || `用户${id}`
+    };
+    if (index >= 0 && $.toStr(oldData) === $.toStr(newData)) { $.log('凭证未变化，跳过写入'); return; }
+    index >= 0 ? $.userArr[index] = newData : $.userArr.push(newData);
+    await persistAccounts();
+    const msg = `${action}：${newData.userName}（共 ${$.userArr.length} 个账号）`;
+    $.Messages.push(msg);
+    $.log(msg);
+}
+
+async function persistAccounts() {
+    if (!$.setdata($.toStr($.userArr), 'xingchi_data')) throw new Error('账号数据保存失败');
+    pushDaidai({ envs: [['xingchi_data', $.toStr($.userArr)]] });
 }
 
 async function doSign(user) {
@@ -127,7 +191,7 @@ async function doSign(user) {
 async function getBalance(user) {
     let msg;
     try {
-        const profile = await apiRequest(user, '/profile');
+        const profile = await apiRequest(user, '/me');
         const balance = formatAmount(profile.balance);
         if (!balance || !['number', 'string'].includes(typeof profile.balance)) throw new Error('接口未返回有效余额');
         msg = `总余额：${balance} 额度`;
@@ -267,7 +331,7 @@ function normalizeToken(value) {
     return typeof value === 'string' ? value.trim().replace(/^Bearer\s+/i, '').trim() : '';
 }
 
-async function apiRequest(user, path, method = 'get') {
+async function apiRequest(user, path, method = 'get', _retried = false) {
     const token = normalizeToken(user?.token);
     if (!token || /\s/.test(token)) throw new Error('账号缺少有效 token，请重新抓取');
     const headers = {
@@ -279,11 +343,30 @@ async function apiRequest(user, path, method = 'get') {
         'Accept-Language': 'zh',
         'User-Agent': user.ua || USER_AGENT
     };
-    const response = await Request({ url: `${HOST}/api/v1/user${path}`, method, headers, _respType: 'all' });
+    if (path === '/me') headers['X-User-UI-Request'] = '1';
+    const url = `${HOST}/api/v1${path === '/me' ? '/auth/me' : `/user${path}`}`;
+    const response = await Request({ url, method, headers, _respType: 'all' });
     if (!response) throw new Error('接口无响应，请检查网络');
     const httpStatus = Number(response.statusCode || response.status);
     const body = typeof response.body === 'string' ? $.toObj(response.body) : response.body;
-    if (httpStatus === 401 || httpStatus === 403 || [401, 403].includes(Number(body?.code))) throw new Error('Token 已失效或无权限，请重新登录并抓取');
+    const unauthorized = httpStatus === 401 || httpStatus === 403 || [401, 403].includes(Number(body?.code));
+    if (unauthorized) {
+        if (!_retried && !user?._refreshFailed && normalizeToken(user?.refresh_token)) {
+            try {
+                const fresh = await requestRefresh(user.refresh_token, user.ua);
+                user.token = fresh.access_token;
+                user.refresh_token = fresh.refresh_token || user.refresh_token;
+                if (fresh.user?.id !== undefined) user.id = String(fresh.user.id);
+                await persistAccounts();
+                $.log(`Token 已续期：${user.userName || (user.id ? `用户${user.id}` : '账号')}`);
+                return await apiRequest(user, path, method, true);
+            } catch (e) {
+                Object.defineProperty(user, '_refreshFailed', { value: true, configurable: true, enumerable: false });
+                throw new Error(`Token 续期失败：${e.message || e}，请重新抓包`);
+            }
+        }
+        throw new Error('Token 已失效或无权限，请重新登录并抓取');
+    }
     if (!body || typeof body !== 'object') throw new Error(`接口返回非 JSON（HTTP ${httpStatus || '未知'}）`);
     if (httpStatus < 200 || httpStatus >= 300 || body.code !== 0) {
         const error = new Error(body.message || body.msg || `接口异常（HTTP ${httpStatus || '未知'}，code=${body.code}）`);

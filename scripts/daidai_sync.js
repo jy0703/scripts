@@ -58,6 +58,8 @@ const CONFIG_KEYS = [
     'cmcc_task_fail',
     // ---- 运行时进度状态（非 token 缓存，丢了会重置天序/退避）----
     'lhtj_lottery_app',
+    // 龙湖天街滑块服务配置（getEnv 读；网关地址/token 走共用的 @tools，只同步 ak/cid）
+    'lhtj_dxrisk_ak', 'lhtj_dxrisk_cid',
     'cmcc_sevenday_prize_gdp', 'cmcc_sevenday_prize_phone', 'cmcc_sevenday_prize_zw',
     'cmcc_sk_min', 'cmcc_task', 'cmcc_task_skip_days', 'cmcc_video',
     'cmcc_wed', 'cmcc_wed_sk', 'cmcc_wed_sk_at',
