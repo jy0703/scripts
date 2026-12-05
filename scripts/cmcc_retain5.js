@@ -132,6 +132,32 @@ function pickAccount() {
     if (hits.length > 1) $.log(`[凭证] cmcc_data 里有 ${hits.length} 个可用账号，先用第一个`);
     return hits[0];
 }
+// 换到的新票据写回 cmcc_data：下次运行直接复用有效票，不必再顶号。
+// 只在 autoLogin 重放成功后调用；失败只记日志，不影响本次领取。
+function persistTicket(u) {
+    if (!u || !u.token) return;
+    try {
+        const arr = $.toObj($.getdata('cmcc_data'), []) || [];
+        if (!Array.isArray(arr) || !arr.length) { $.log('[凭证] cmcc_data 为空，新票据未写回'); return; }
+        const wanted = String(u.userCheckId || '');
+        const ph = phoneOf(u);
+        const hit = (wanted && arr.find(x => x && String(x.userCheckId || '') === wanted))
+            || (ph && arr.find(x => x && phoneOf(x) === ph))
+            || arr.find(x => x && String(x.token || '') === String(u.token || ''))
+            || arr[0];
+        if (!hit) return;
+        for (const k of ['token', 'sessionUid', 'userCheckId', 'provinceCode', 'cityCode']) {
+            if (u[k] !== undefined && u[k] !== '') hit[k] = u[k];
+        }
+        delete hit.jwt;                    // 旧 jwt 属于已作废的会话
+        hit.jar_at = Date.now();
+        $.setdata(JSON.stringify(arr), 'cmcc_data');
+        $.log(`[凭证] 新大网票据已写回 cmcc_data（${hit.userName || '尾号 ' + String(ph || '').slice(-4)}）`);
+    } catch (e) {
+        $.log(`[凭证] 写回 cmcc_data 失败（不影响本次领取）：${shortMsg(e.message || e)}`);
+    }
+}
+
 function phoneOf(user) {
     const direct = String(getEnv('cmcc_retain5_phone') || '').replace(/\D/g, '');
     const fromHex = (() => { try { return BigInt('0x' + String(user.userCheckId)).toString(); } catch (e) { return ''; } })();
@@ -140,13 +166,17 @@ function phoneOf(user) {
 }
 
 // 大网票据（含 JSESSIONID）——SSO 换票的入参。先用 cmcc_data 现成的，没有再走网关用 autoLogin 重放换
-async function fetchNativeTicket(account, autologin) {
-    if (account && account.token && /JSESSIONID/i.test(String(account.token))) {
+// force=true：跳过「复用」，强制走 autoLogin 重放。cmcc_data 里那张票过期/被顶时必须用这个——
+// 否则 account.token 里有 JSESSIONID 就直接 return account，调用方拿到的是同一张死票，重试没有任何意义。
+async function fetchNativeTicket(account, autologin, force) {
+    if (!force && account && account.token && /JSESSIONID/i.test(String(account.token))) {
         $.log('[凭证] 复用 cmcc_data 里的大网票据（不顶号）');
         return account;
     }
     if (!autologin || !autologin.url || !autologin.body) {
-        throw new Error('cmcc_data 里没有大网票据，也没有 cmcc_autologin_data 可重放：在「中国移动签到」插件开「捕获 autoLogin」进一次 App');
+        throw new Error(force
+            ? 'cmcc_data 里的大网票据已过期，且没有 cmcc_autologin_data 可重放：在「中国移动签到」插件开「捕获 autoLogin」进一次 App'
+            : 'cmcc_data 里没有大网票据，也没有 cmcc_autologin_data 可重放：在「中国移动签到」插件开「捕获 autoLogin」进一次 App');
     }
     let r = null, why = '';
     for (let attempt = 1; attempt <= 3; attempt++) {
@@ -212,29 +242,45 @@ async function exchangeSession(user) {
     const sid = /loginPath\s*=\s*'([^']+)'/.exec((page && page.body) || '');
     if (!sid) throw new Error('登录页未返回 sid，SSO 入口可能已变更');
     const loginUrl = `${BASE}/qwhdsso${sid[1]}`;
-    const baseBody = {
+    // 每次发都按「当前」账号字段重建 body：换票后 userCheckId / 省市区可能变，不能吃第一次的快照
+    const mkBody = (extra) => Object.assign({
         provinceCode: user.provinceCode || '731', cityCode: user.cityCode || '0731',
         userCheckId: String(user.userCheckId || ''), carrierOperator: user.carrierOperator || '002',
         appVersionCode: user.appVersionCode || '12.5.8', took: randomInt(120, 900),
-    };
-    if (!baseBody.userCheckId) throw new Error('账号缺 userCheckId，无法走 SSO 换票');
+    }, extra || {});
+    if (!String(user.userCheckId || '')) throw new Error('账号缺 userCheckId，无法走 SSO 换票');
+    const login = (extra) => Request({ url: loginUrl, method: 'post', headers: baseHeaders(jar), body: mkBody(extra), _timeout: 30000 });
     // ② jwt 续期（有则同发），失败回落票据引导
     let resp = null;
     if (user.jwt) {
-        resp = await Request({ url: loginUrl, method: 'post', headers: baseHeaders(jar), body: Object.assign({}, baseBody, { jwtToken: user.jwt, token: user.token || '' }), _timeout: 30000 });
+        resp = await login({ jwtToken: user.jwt, token: user.token || '' });
         if (!(resp && resp.code === 'SUCCESS')) resp = null;
         else $.log('[SSO] jwt 续期成功');
     }
     if (!resp) {
         if (!user.token) throw new Error('没有可用的大网票据，SSO 换票无法进行');
-        const send = () => Request({ url: loginUrl, method: 'post', headers: baseHeaders(jar), body: Object.assign({}, baseBody, { jwtToken: null, token: user.token }), _timeout: 30000 });
-        resp = await send();
+        resp = await login({ jwtToken: null, token: user.token });
         if (!(resp && resp.code === 'SUCCESS')) {
-            // 票据可能被顶：换一张再试一次
-            const fresh = await fetchNativeTicket(user, getEnv(AUTOLOGIN_KEY) ? $.toObj(getEnv(AUTOLOGIN_KEY), null) : null);
-            if (fresh && fresh.token) { user.token = fresh.token; resp = await send(); }
+            // 复用的票据过期/被顶：必须「强制」走 autoLogin 重放换新票。
+            // 这里不能调非强制分支——cmcc_data 里那张旧票还在，会被原样返回，重试等于拿同一张死票再打一次
+            // （旧版就是这个坑：日志连打两行「复用…不顶号」，然后报「APP登录状态已过期」）。
+            $.log(`[SSO] 大网票据已失效（${shortMsg(resp && (resp.msg || resp.message))}），改用 autoLogin 重新换票`);
+            const fresh = await fetchNativeTicket(user, getEnv(AUTOLOGIN_KEY) ? $.toObj(getEnv(AUTOLOGIN_KEY), null) : null, true);
+            if (fresh && fresh.token) {
+                for (const k of ['token', 'sessionUid', 'userCheckId', 'provinceCode', 'cityCode']) {
+                    if (fresh[k] !== undefined && fresh[k] !== '') user[k] = fresh[k];
+                }
+                delete user.jwt;          // 旧 jwt 属于已作废的会话，不能和新票混着发
+                persistTicket(user);      // 写回 cmcc_data：下次直接复用这张有效票
+                resp = await login({ jwtToken: null, token: user.token });
+            }
         }
-        if (!(resp && resp.code === 'SUCCESS')) throw new Error(`appTokenLogin 失败：${shortMsg(resp && (resp.msg || resp.message))}`);
+        if (!(resp && resp.code === 'SUCCESS')) {
+            const why = shortMsg(resp && (resp.msg || resp.message));
+            throw new Error(/过期|重新登录/.test(why)
+                ? `appTokenLogin 失败：${why} —— cmcc_data 票据已过期，autoLogin 重放也没换到新票（检查 cmcc_autologin_data 是否太旧，或在 App 里重进一次触发捕获）`
+                : `appTokenLogin 失败：${why}`);
+        }
     }
     const data = resp.data || {};
     if (data.jwt) { user.jwt = data.jwt; }
