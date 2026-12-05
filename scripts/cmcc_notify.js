@@ -97,13 +97,20 @@
       $persistentStore.write(JSON.stringify(hist), "cmcc_key_history");
     } catch (e) {}
 
-    // ---------- 通知 ----------
+    // ---------- 通知（Loon 自带 $notification.post，与仓库其他脚本同一 API）----------
     if (NotifyKey) {
-      var title = "移动 key 已捕获";
+      var title = "中国移动 · key 已捕获";
       var subtitle = (key ? "KEY " + key.length * 4 + "bit" : "无 KEY") + (iv ? " · IV 有" : "");
       var body = "K=" + (key || "-") + "\nIV=" + (iv || "-") + "\n" + where;
       try {
         $notification.post(title, subtitle, body);
+      } catch (e) {}
+      // 与仓库 Env 的日志风格一致：脚本日志里也留一份
+      try {
+        console.log(
+          "\n==============📣系统通知📣==============\n" +
+            title + "\n" + subtitle + "\n" + body
+        );
       } catch (e) {}
     }
   }
