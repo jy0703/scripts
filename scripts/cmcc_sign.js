@@ -1871,9 +1871,11 @@ function l3RefreshRiskP3() {
             'User-Agent': USER_AGENT, 'Referer': 'https://dev.coc.10086.cn/',
             'Accept-Language': 'zh-CN,zh-Hans;q=0.9',
         },
-        _respType: 'all', _timeout: 15000,
-        _httpTimeout: 15000,   // c1 在 8081 且要老式 TLS 重协商，HTTP 层得给足；超时由 catch 静默降级，不阻塞抽奖
+        _respType: 'all', _timeout: 8000,
+        _httpTimeout: 8000,   // c1 在 8081 且要老式 TLS 重协商；Loon 常连不上→超时即静默降级，不能白等 15s 挡抽奖
     }).then(r => {
+        // Request 超时/网络失败会返回 undefined（内部已打错误日志），这里静默降级，别再把 undefined 当响应去解析
+        if (!r) return { ok: false, skipped: true, why: '复验无响应，沿用现有令牌' };
         let raw = r && r.body ? String(r.body).trim() : '';
         const jp = raw.match(/^[_A-Za-z][\w.]*\((.*)\)\s*;?\s*$/s);   // 服务端异常路径回 JSONP 包装，剥壳
         if (jp) raw = jp[1];

@@ -327,6 +327,7 @@
       "keys": [
         "lhtj_data",
         "lhtj_lottery_app",
+        "lhtj_dx_param",
         "lhtj_debug"
       ],
       "settings": [
@@ -347,6 +348,16 @@
           "type": "text",
           "placeholder": "组件编号,活动编号",
           "desc": "留空用脚本内置值；定时任务会读回包自动刷新，插件开「捕获抽奖ID」进一次 App 抽奖页也会写入。每月核对一次即可"
+        },
+        {
+          "id": "lhtj_dx_param",
+          "name": "龙湖天街设备指纹Param",
+          "val": "",
+          "type": "textarea",
+          "autoGrow": true,
+          "rows": 3,
+          "placeholder": "",
+          "desc": "顶象 const-id 的完整设备指纹，定时任务用它向 ly-sta 换新的 x-lf-dxrisk-token（留空则不带 Param 直签，仍可用）。打开「捕获 Cookie / 获取设备指纹」后进一次龙湖天街小程序签到页会自动抓取写入（c1 与 w1 端点均可，没反应再删掉小程序重进）"
         },
         {
           "id": "lhtj_debug",

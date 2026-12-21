@@ -2,37 +2,44 @@
  * 脚本名称：龙湖天街签到 - 签到、抽奖
  * 活动规则：每日签到获得积分、珑珠奖励，可参与抽奖
  * 脚本说明：支持多账号，支持 NE / Node.js 环境。
- * 环境变量：lhtj_data、lhtj_debug、lhtj_lottery_app
- * 更新时间：2026-11-02 APP抽奖组件ID自动刷新：定时任务读签到回包，也可用插件「捕获抽奖ID」开关进页面时抓包，两者都写进 boxjs 的 lhtj_lottery_app
+ * 环境变量：lhtj_data、lhtj_dx_param、lhtj_debug、lhtj_lottery_app
+ * 更新时间：2026-12-22 定时任务运行前现刷 x-lf-dxrisk-token（带 boxjs 设备指纹 Param 向 ly-sta 现签）和 cookie 里的 acw_tc；
+ *           设备指纹由「获取设备指纹」抓包写入 boxjs 的 lhtj_dx_param，未抓到时不带 Param 直签
 
 ------------------ Surge 配置 ------------------
 
 [Script]
 龙湖天街获取Cookie = type=http-request,pattern=^https?:\/\/gw2c\-hw\-open\.longfor\.com\/lmarketing\-task\-api\-mvc\-prod\/openapi\/task\/v1\/signature\/clock,requires-body=0,max-size=0,timeout=600,script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/lhtj.js,script-update-interval=0
 
+龙湖天街获取设备指纹 = type=http-request,pattern=^https?:\/\/ly\-sta\.longhu\.net\/udid\/(c1|w1),requires-body=1,max-size=0,timeout=60,script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/lhtj.js,script-update-interval=0
+
 龙湖天街获取抽奖ID = type=http-request,pattern=^https?:\/\/gw2c\-hw\-open\.longfor\.com\/llt\-gateway\-prod\/api\/v1\/activity\/auth\/lottery\/(sign|chance|click),requires-body=1,max-size=0,timeout=600,script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/lhtj.js,script-update-interval=0
 
 龙湖天街 = type=cron,cronexp="0 1 * * *",wake-system=1,script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/lhtj.js,timeout=600,script-update-interval=0
 
 [MITM]
-hostname = gw2c-hw-open.longfor.com
+hostname = gw2c-hw-open.longfor.com, ly-sta.longhu.net
 
 ------------------- Loon 配置 -------------------
 
 [Script]
 http-request ^https?:\/\/gw2c\-hw\-open\.longfor\.com\/lmarketing\-task\-api\-mvc\-prod\/openapi\/task\/v1\/signature\/clock script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/lhtj.js, timeout=600, tag=龙湖天街获取Cookie
 
+http-request ^https?:\/\/ly\-sta\.longhu\.net\/udid\/(c1|w1) script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/lhtj.js, requires-body=true, timeout=60, tag=龙湖天街获取设备指纹
+
 http-request ^https?:\/\/gw2c\-hw\-open\.longfor\.com\/llt\-gateway\-prod\/api\/v1\/activity\/auth\/lottery\/(sign|chance|click) script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/lhtj.js, requires-body=true, timeout=600, tag=龙湖天街获取抽奖ID
 
 cron "0 1 * * *" script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/lhtj.js, timeout=600, tag=龙湖天街
 
 [MITM]
-hostname = gw2c-hw-open.longfor.com
+hostname = gw2c-hw-open.longfor.com, ly-sta.longhu.net
 
 --------------- Quantumult X 配置 ---------------
 
 [rewrite_local]
 ^https?:\/\/gw2c\-hw\-open\.longfor\.com\/lmarketing\-task\-api\-mvc\-prod\/openapi\/task\/v1\/signature\/clock url script-request-body https://raw.githubusercontent.com/jy0703/scripts/main/scripts/lhtj.js
+
+^https?:\/\/ly\-sta\.longhu\.net\/udid\/c1 url script-request-body https://raw.githubusercontent.com/jy0703/scripts/main/scripts/lhtj.js
 
 ^https?:\/\/gw2c\-hw\-open\.longfor\.com\/llt\-gateway\-prod\/api\/v1\/activity\/auth\/lottery\/(sign|chance|click) url script-request-body https://raw.githubusercontent.com/jy0703/scripts/main/scripts/lhtj.js
 
@@ -40,7 +47,7 @@ hostname = gw2c-hw-open.longfor.com
 0 1 * * * https://raw.githubusercontent.com/jy0703/scripts/main/scripts/lhtj.js, tag=龙湖天街, img-url=https://raw.githubusercontent.com/jy0703/scripts/main/icons/lhtj.png, enabled=true
 
 [MITM]
-hostname = gw2c-hw-open.longfor.com
+hostname = gw2c-hw-open.longfor.com, ly-sta.longhu.net
 
  */
 
@@ -56,6 +63,15 @@ $.daidaiTasks = [];
 const LOTTERY_KEY = 'lhtj_lottery_app';
 const LOTTERY_DEFAULT = { component_no: 'CF09V55S45360MKT', activity_no: 'AP26W092U9CKJWLC' };
 const LOTTERY_CAPTURE_RE = /\/llt-gateway-prod\/api\/v1\/activity\/auth\/lottery\/(sign|chance|click)/;
+// ---------- 动态风控头：x-lf-dxrisk-token + acw_tc ----------
+// x-lf-dxrisk-token：向 ly-sta/udid/c1 现签，优先带 boxjs 里的设备指纹 Param，未抓到或不带就直签（40/41 位，前 8 位 = 签发时间戳 hex）
+// acw_tc：8 位 hex 前缀 + 13 位毫秒时间戳 + 41 位 hex 随机串，本地生成替换 cookie 里的旧值
+const DX_TOKEN_URL = 'https://ly-sta.longhu.net/udid/c1';
+const DX_TOKEN_TTL_MS = 5 * 60 * 1000;   // 5 分钟内复用内存里刚签到的 token
+const DX_FULL_PARAM_MIN = 500;           // 短 Param 100~300 字符（校验用），完整设备指纹 > 1000 字符
+const DX_PARAM_KEY = 'lhtj_dx_param';
+const DX_CAPTURE_RE = /\/\/ly-sta\.longhu\.net\/udid\/(c1|w1)/;
+const DX_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36 MicroMessenger/7.0.20.1781(0x6700143B) NetType/WIFI MiniProgramEnv/Windows WindowsWechat/WMPF WindowsWechat(0x63090a13) UnifiedPCWindowsWechat(0xf254171e) XWEB/26134 miniProgram/wx50282644351869da';
 
 
 // 主函数
@@ -72,6 +88,8 @@ async function main() {
             $.user.totalPoints = 0;
             $.user.totalLZ = 0;
 
+            // 每次运行现刷两个「每次都会变」的风控字段：cookie 里的 acw_tc（本地生成）和 x-lf-dxrisk-token（ly-sta 现签）
+            await refreshDxHeaders($.user);
             await doMiniProgramSign($.user);
             await doAppSign($.user);
             await doAppLotterySign($.user);
@@ -188,6 +206,154 @@ function CaptureLottery() {
         storeLotteryIds(group, '抓包');
     } catch (e) {
         $.log(`❌ 抽奖ID抓取失败: ${e.message}`);
+    }
+}
+
+// ---------- 动态风控头：运行前现刷 x-lf-dxrisk-token 与 acw_tc ----------
+function randHex(n) { // n 位十六进制随机串（优先 WebCrypto，拿不到就退回 Math.random）
+    let s = '';
+    while (s.length < n) {
+        try {
+            if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+                const buf = new Uint8Array(4);
+                crypto.getRandomValues(buf);
+                s += Array.prototype.map.call(buf, x => x.toString(16).padStart(2, '0')).join('');
+                continue;
+            }
+        } catch (e) { }
+        s += Math.floor(Math.random() * 0x100000000).toString(16).padStart(8, '0');
+    }
+    return s.slice(0, n);
+}
+
+// 算法 1（acw_tc，62 位）：8 位 hex 节点前缀 + 13 位毫秒时间戳 + 41 位 hex 随机串
+function genAcwTc() {
+    return randHex(8) + String(Date.now()) + randHex(41);
+}
+
+// 把 cookie 里的 acw_tc 换成新生成的（没有就补上，其余 cookie 原样保留）
+function patchCookieAcwTc(cookie) {
+    const parts = String(cookie || '').split(/\s*;\s*/).filter(x => x && !/^acw_tc=/.test(x));
+    parts.push('acw_tc=' + genAcwTc());
+    return parts.join('; ');
+}
+
+// 算法 2（x-lf-dxrisk-token）：解析 ly-sta 回包。带 Param 是纯 JSON，不带 Param 是 JSONP `_callback({&quot;data&quot;...})`，统一剥壳再取 data
+function parseDxToken(raw) {
+    if (!raw) return '';
+    let s = String(raw).replace(/&quot;/g, '"');
+    const jp = /^\s*[A-Za-z_$][\w$]*\(([\s\S]*)\)\s*;?\s*$/.exec(s);
+    if (jp) s = jp[1];
+    const j = $.toObj(s, null);
+    if (j && typeof j === 'object') {
+        const tok = String(j.data || '');
+        const okStatus = Number(j.status) === 1 || Number(j.status) === 2;
+        return okStatus && /^[0-9a-fA-F]{8}[A-Za-z0-9]{32,33}$/.test(tok) ? tok : '';
+    }
+    const m = s.match(/"data"\s*:\s*"([0-9a-fA-F]{8}[A-Za-z0-9]{32,33})"/);
+    return m ? m[1] : '';
+}
+
+// 向 ly-sta 换新的 x-lf-dxrisk-token；失败返回 ''（调用方沿用旧值）
+// 优先带 boxjs 抓包得到的设备指纹 Param（lhtj_dx_param），带指纹没换到就退回不带 Param 直签
+async function fetchDxRiskToken() {
+    const captured = String(getEnv(DX_PARAM_KEY) || '').trim();
+    const param = captured.length >= DX_FULL_PARAM_MIN ? captured : '';
+    const tryGet = async (p) => {
+        const opts = {
+            url: DX_TOKEN_URL,
+            headers: {
+                'Accept': 'application/json, text/plain, */*',
+                'Origin': 'https://longzhu.longfor.com',
+                'Referer': 'https://longzhu.longfor.com/',
+                'User-Agent': DX_UA
+            }
+        };
+        if (p) opts.headers['Param'] = p;
+        // Loon / QuanX 的 timeout 是毫秒，Surge 是秒；Node 的 got 不传 timeout（由 Request 的 15s 超时兜底）
+        if (!$.isNode()) opts.timeout = (typeof $.isLoon === 'function' && $.isLoon()) || (typeof $.isQuanX === 'function' && $.isQuanX()) ? 15000 : 15;
+        try {
+            const result = await Request(opts);
+            return parseDxToken(typeof result === 'string' ? result : $.toStr(result));
+        } catch (e) {
+            $.log(`[DXRisk] ❌ 调用 ${DX_TOKEN_URL} 失败: ${e.message || e}`);
+            return '';
+        }
+    };
+    const token = await tryGet(param);
+    if (token) return token;
+    if (!param) return '';
+    $.log('[DXRisk] 带 Param 未换到 token（指纹可能过期），改走不带 Param 直签');
+    return await tryGet('');
+}
+
+// 每个账号开跑前调用：acw_tc 现生成写回 user.cookie；x-lf-dxrisk-token 现签（5 分钟内存缓存，一台设备一份）；失败沿用抓包旧值
+async function refreshDxHeaders(user) {
+    try {
+        user.cookie = patchCookieAcwTc(user.cookie);
+        if ($.dxToken && (Date.now() - $.dxToken.ts) < DX_TOKEN_TTL_MS) {
+            user['x-lf-dxrisk-token'] = $.dxToken.token;
+        } else {
+            const token = await fetchDxRiskToken();
+            if (token) {
+                $.dxToken = { token, ts: Date.now() };
+                user['x-lf-dxrisk-token'] = token;
+                $.log(`[DXRisk] x-lf-dxrisk-token 已刷新（${token.slice(0, 8)}…，${token.length} 位）`);
+            } else {
+                $.log('[DXRisk] ⚠️ 未换到新的 x-lf-dxrisk-token，沿用抓包旧值');
+            }
+        }
+        if (!user['x-lf-dxrisk-source']) user['x-lf-dxrisk-source'] = '5';
+    } catch (e) {
+        $.log(`[DXRisk] ❌ 刷新风控头失败: ${e.message || e}`);
+    }
+}
+
+// 抓包获取真机设备指纹：c1（H5）完整指纹在请求头 Param，平时只带短 Param + If-None-Match 校验缓存 token，
+// 摘掉 If-None-Match 可强制 SDK 重新签发完整 Param；w1（原生）是 POST 表单 body「Param=<urlencoded>」。
+const DX_TIP_KEY = 'lhtj_dx_tip_at';
+let DX_DONE_OPTS = null;   // 需要改写请求头时暂存给入口的 $.done(...)
+function CaptureDxParam() {
+    try {
+        if ($request && $request.method === 'OPTIONS') return;
+        const isC1 = /\/udid\/c1/.test(String($request.url || ''));
+        const rawHeaders = $request.headers || {};
+        const header = ObjectKeys2LowerCase(rawHeaders);
+        let param = String(header.param || '').trim();
+        if (!param && $request.body) {
+            const m = /(?:^|&)[Pp]aram=([^&]*)/.exec(String($request.body));
+            if (m) {
+                try { param = decodeURIComponent(m[1]); } catch { param = m[1]; }
+                param = param.trim();
+            }
+        }
+        if (param.length < DX_FULL_PARAM_MIN) {
+            $.log(`[DXRisk] udid 命中（${isC1 ? 'c1' : 'w1'}），但只带短 Param（${param.length} 字符，校验用），不保存`);
+            if (!isC1) return;
+            let forced = false;
+            if (header['if-none-match']) {
+                const newHeaders = {};
+                for (const k of Object.keys(rawHeaders)) if (k.toLowerCase() !== 'if-none-match') newHeaders[k] = rawHeaders[k];
+                DX_DONE_OPTS = { headers: newHeaders };
+                forced = true;
+                $.log('[DXRisk] 已摘掉 If-None-Match，强制 SDK 重新签发完整指纹');
+            }
+            if (String(getEnv(DX_PARAM_KEY) || '').length >= DX_FULL_PARAM_MIN) return;
+            const now = Date.now();
+            if (now - Number(getEnv(DX_TIP_KEY) || 0) < 60 * 1000) return;
+            $.setdata(String(now), DX_TIP_KEY);
+            $.Messages.push(forced
+                ? `ℹ️命中设备指纹请求：只带短 Param（${param.length} 字符），已强制重新签发，完整指纹马上到`
+                : `ℹ️命中设备指纹请求：只带短 Param（${param.length} 字符）未保存，在微信里删掉小程序重新进入可触发完整指纹`);
+            return;
+        }
+        if (String(getEnv(DX_PARAM_KEY) || '') === param) return;
+        $.setdata(param, DX_PARAM_KEY);
+        pushDaidai({ boxjs: [[DX_PARAM_KEY, param]] });
+        $.Messages.push(`🎉设备指纹获取成功!（${param.length} 字符）`);
+        $.log(`🎉 设备指纹获取成功（${param.length} 字符）→ ${DX_PARAM_KEY}`);
+    } catch (e) {
+        $.log('❌ 设备指纹获取失败'), $.log(e);
     }
 }
 
@@ -693,7 +859,8 @@ function ObjectKeys2LowerCase(obj) { return Object.fromEntries(Object.entries(ob
 // 脚本执行入口
 !(async () => {
     if (typeof $request !== `undefined`) {
-        if (LOTTERY_CAPTURE_RE.test($request.url || '')) CaptureLottery();
+        if (DX_CAPTURE_RE.test($request?.url || '')) CaptureDxParam();
+        else if (LOTTERY_CAPTURE_RE.test($request.url || '')) CaptureLottery();
         else GetCookie();
     } else {
         await main();
@@ -705,7 +872,7 @@ function ObjectKeys2LowerCase(obj) { return Object.fromEntries(Object.entries(ob
         if ($.Messages.length) await sendMsg($.Messages.join('\n').trimStart().trimEnd());
         // 抓包即时推送是异步 POST：必须等它落地再 $.done()，Loon/Surge 在 $done() 后会丢弃未完成请求
         if ($.daidaiTasks && $.daidaiTasks.length) await Promise.all($.daidaiTasks);
-        $.isNode() || $.done();  // Node(呆呆面板) 下不调 done
+        $.isNode() || $.done(DX_DONE_OPTS || {});  // Node(呆呆面板) 下不调 done；抓指纹强制重签时回写改写后的请求头
     });
 
 // prettier-ignore

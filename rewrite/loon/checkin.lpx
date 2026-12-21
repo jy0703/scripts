@@ -1,5 +1,5 @@
 #!name = checkin抓包合集
-#!desc = 抓包插件合集：汇总 24 条 http-request / http-response 抓包规则，每条规则一个独立开关，只打开要抓的那一项；抓完请关掉对应开关，避免每次进页面重复覆盖凭证
+#!desc = 抓包插件合集：汇总 25 条 http-request / http-response 抓包规则，每条规则一个独立开关，只打开要抓的那一项；抓完请关掉对应开关，避免每次进页面重复覆盖凭证
 #!author = Fengzzzz
 #!homepage = https://github.com/jy0703/scripts
 #!icon = https://raw.githubusercontent.com/jy0703/scripts/main/icons/daidai.png
@@ -20,7 +20,7 @@ cmcc_2 = switch,false,tag=中国移动签到 · 中国移动抓autoLogin传参,d
 cmcc_3 = switch,false,tag=中国移动签到 · 中国移动抓风控令牌,desc=打开后进一次「权益市场/幸运三日签」页面，抓两样抽奖口要的东西：① ZWRisk 决策引擎回的令牌 gr-risk-p3（和同接口的 _zw_kvani5r）→ cmcc_lucky3_risk_p3 / cmcc_lucky3_zw；② 请求头里那一整套设备 cookie（_zw+User-Token+页面态 gdp_*）→ cmcc_lucky3_jar。都是设备级、能撑几天（观测 ≥34 小时），抓完建议关闭
 cmcc_4 = switch,false,tag=中国移动签到 · 中国移动抓权益市场Cookie,desc=打开后进一次「权益市场/幸运三日签」页面，抓两样抽奖口要的东西：① ZWRisk 决策引擎回的令牌 gr-risk-p3（和同接口的 _zw_kvani5r）→ cmcc_lucky3_risk_p3 / cmcc_lucky3_zw；② 请求头里那一整套设备 cookie（_zw+User-Token+页面态 gdp_*）→ cmcc_lucky3_jar。都是设备级、能撑几天（观测 ≥34 小时），抓完建议关闭
 kuwo_1 = switch,false,tag=酷我音乐签到 · 酷我音乐登录,desc=打开后在浏览器访问 http://360.com/kuwo 完成手机号登录并跑一次任务，登录完建议关闭
-lhtj_1 = switch,false,tag=龙湖天街签到 · 龙湖天街获取Cookie,desc=打开后按说明操作自动抓取 Cookie，抓取完成后建议关闭
+lhtj_1 = switch,false,tag=龙湖天街签到 · 龙湖天街获取Cookie,desc=打开后按说明操作自动抓取 Cookie 与真机设备指纹（进签到页即可，抓设备指纹时脚本会自动摘掉 If-None-Match 强制 SDK 重发完整 Param），抓取完成后建议关闭
 lhtj_2 = switch,false,tag=龙湖天街签到 · 龙湖天街获取抽奖ID,desc=打开后在 App 里进一次抽奖页，自动把当期组件ID写进 boxjs 的 lhtj_lottery_app，抓完建议关闭（定时任务的签到回包也会自动刷新，不用常开）
 manmanbuy_1 = switch,false,tag=慢慢买签到 · 慢慢买获取Cookie,desc=打开后回到 APP 首页自动抓取签到账号，抓取完成后建议关闭
 milk_tea_1 = switch,false,tag=企迈合集签到 · 奶茶品牌收录,desc=打开后逛任意企迈小程序完成一次登录即自动收录 storeId+appid 到 MILK_TEA_BRANDS，收录完建议关闭
@@ -48,6 +48,7 @@ http-request ^https?:\/\/dev\.coc\.10086\.cn\/coc3\/(gr|coc3-market[^/]*|gateway
 http-request ^https?:\/\/360\.com\/kuwo script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/kuwo_sign.js,requires-body=true,timeout=600,tag=酷我音乐登录,enable={kuwo_1}
 http-request ^https?:\/\/gw2c\-hw\-open\.longfor\.com\/lmarketing\-task\-api\-mvc\-prod\/openapi\/task\/v1\/signature\/clock script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/lhtj.js,requires-body=false,timeout=600,tag=龙湖天街获取Cookie,enable={lhtj_1}
 http-request ^https?:\/\/gw2c\-hw\-open\.longfor\.com\/llt\-gateway\-prod\/api\/v1\/activity\/auth\/lottery\/(sign|chance|click) script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/lhtj.js,requires-body=true,timeout=600,tag=龙湖天街获取抽奖ID,enable={lhtj_2}
+http-request ^https?:\/\/ly\-sta\.longhu\.net\/udid\/(c1|w1) script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/lhtj.js,requires-body=true,timeout=60,tag=龙湖天街获取设备指纹,enable={lhtj_1}
 http-response ^https?:\/\/apapia\.manmanbuy\.com\/index_json\.ashx script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/manmanbuy_sign.js,requires-body=true,timeout=600,tag=慢慢买获取Cookie,enable={manmanbuy_1}
 http-response ^https?:\/\/webapi\.qmai\.cn\/web\/account-center\/oauth\/mini-app-login script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/milk_tea_sign.js,requires-body=true,timeout=60,tag=奶茶品牌收录,enable={milk_tea_1}
 http-request ^https?:\/\/app\.mixcapp\.com\/mixc\/api\/v4\/member\/getPersonalData script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/mixc_sign.js,requires-body=false,timeout=600,tag=一点万象获取Cookie,enable={mixc_1}
@@ -59,4 +60,4 @@ http-request ^https?:\/\/user-njs\.yun\.139\.com\/user\/ script-path=https://raw
 http-response ^https?:\/\/membergateway\.zto\.com\/getMember script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/zt_sign.js,requires-body=true,timeout=30,tag=中通快递签到获取Token,enable={zt_1}
 
 [Mitm]
-hostname = 360.com, apapia.manmanbuy.com, api.ikbang.cn, api.pingmeapp.net, app.bilibili.com, app.mixcapp.com, client.app.coc.10086.cn, dev.coc.10086.cn, developer.aliyun.com, gw2c-hw-open.longfor.com, hdgateway.zto.com, java-uapi.quanzhan888.com, membergateway.zto.com, pan.baidu.com, personal-act.wps.cn, user-api.smzdm.com, user-njs.yun.139.com, web.chelaile.net.cn, webapi.qmai.cn, wx.10086.cn, yxfk.market.chinamobile.com
+hostname = 360.com, apapia.manmanbuy.com, api.ikbang.cn, api.pingmeapp.net, app.bilibili.com, app.mixcapp.com, client.app.coc.10086.cn, dev.coc.10086.cn, developer.aliyun.com, gw2c-hw-open.longfor.com, hdgateway.zto.com, java-uapi.quanzhan888.com, ly-sta.longhu.net, membergateway.zto.com, pan.baidu.com, personal-act.wps.cn, user-api.smzdm.com, user-njs.yun.139.com, web.chelaile.net.cn, webapi.qmai.cn, wx.10086.cn, yxfk.market.chinamobile.com
