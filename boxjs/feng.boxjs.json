@@ -357,7 +357,7 @@
           "autoGrow": true,
           "rows": 3,
           "placeholder": "",
-          "desc": "顶象 const-id 的完整设备指纹，定时任务用它向 ly-sta 换新的 x-lf-dxrisk-token（留空则不带 Param 直签，仍可用）。打开「捕获 Cookie / 获取设备指纹」后进一次龙湖天街小程序签到页会自动抓取写入（c1 与 w1 端点均可，没反应再删掉小程序重进）"
+          "desc": "顶象 const-id 的完整设备指纹，定时任务用它向 ly-sta 换新的 x-lf-dxrisk-token（留空则不带 Param 直签，仍可用）。打开插件的「捕获设备指纹」（合集为「龙湖天街获取设备指纹」）后进一次龙湖天街小程序签到页会自动抓取写入（c1 与 w1 端点均可，60 秒内重复的指纹只写一次；没反应再删掉小程序重进）"
         },
         {
           "id": "lhtj_debug",

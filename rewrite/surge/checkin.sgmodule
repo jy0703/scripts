@@ -2,7 +2,7 @@
 #!desc=抓包插件合集：每条抓包规则一个独立参数，参数名就是抓包项名称，默认 generic（关闭）
 #!用法：Surge「模块」里点开本模块编辑参数，把要抓的那项从 generic 改成它下面注释里写的 http-request / http-response，抓完改回 generic；参数按原文替换，别填 true/false
 #!每条规则上方的注释就是该开关的启用值；脚本每天更新一次（script-update-interval=86400）
-#!arguments=百度网盘获取Cookie:generic,中国移动抓活动参数:generic,中国移动抓七日金额:generic,艾克帮签到获取Token2:generic,阿里云社区获取Cookie:generic,车来了获取签到参数:generic,中国移动获取Cookie:generic,中国移动抓autoLogin传参:generic,中国移动抓风控令牌:generic,中国移动抓权益市场Cookie:generic,酷我音乐登录:generic,龙湖天街获取Cookie:generic,龙湖天街获取抽奖ID:generic,慢慢买获取Cookie:generic,一点万象获取Cookie:generic,PingMe获取签到参数:generic,泉水签到获取Token:generic,什么值得买获取Cookie:generic,WPS签到获取Cookie:generic,移动云盘获取Token:generic,中通快递签到获取Token2:generic,奶茶品牌收录:generic,B站Cookie扫码:generic,B站CookieAPP:generic
+#!arguments=百度网盘获取Cookie:generic,中国移动抓活动参数:generic,中国移动抓七日金额:generic,艾克帮签到获取Token2:generic,阿里云社区获取Cookie:generic,车来了获取签到参数:generic,中国移动获取Cookie:generic,中国移动抓autoLogin传参:generic,中国移动抓风控令牌:generic,中国移动抓权益市场Cookie:generic,酷我音乐登录:generic,龙湖天街获取Cookie:generic,龙湖天街获取抽奖ID:generic,龙湖天街获取设备指纹:generic,慢慢买获取Cookie:generic,一点万象获取Cookie:generic,PingMe获取签到参数:generic,泉水签到获取Token:generic,什么值得买获取Cookie:generic,WPS签到获取Cookie:generic,移动云盘获取Token:generic,中通快递签到获取Token2:generic,奶茶品牌收录:generic,B站Cookie扫码:generic,B站CookieAPP:generic
 
 [Script]
 # 开关「百度网盘获取Cookie」：填 http-request 启用（默认 generic 关闭）
@@ -31,8 +31,8 @@
 龙湖天街获取Cookie = type={{{龙湖天街获取Cookie}}},pattern=^https?:\/\/gw2c\-hw\-open\.longfor\.com\/lmarketing\-task\-api\-mvc\-prod\/openapi\/task\/v1\/signature\/clock,requires-body=0,max-size=0,timeout=600,script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/lhtj.js,script-update-interval=86400
 # 开关「龙湖天街获取抽奖ID」：填 http-request 启用（默认 generic 关闭）
 龙湖天街获取抽奖ID = type={{{龙湖天街获取抽奖ID}}},pattern=^https?:\/\/gw2c\-hw\-open\.longfor\.com\/llt\-gateway\-prod\/api\/v1\/activity\/auth\/lottery\/(sign|chance|click),requires-body=1,max-size=0,timeout=600,script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/lhtj.js,script-update-interval=86400
-# 开关「龙湖天街获取Cookie」也会同时启用这条：打开后进一次小程序签到页即可（短 Param 带 If-None-Match 时脚本会摘掉该头强制 SDK 重发完整指纹），抓顶象完整设备指纹 Param 写进 boxjs 的 lhtj_dx_param
-龙湖天街获取设备指纹 = type={{{龙湖天街获取Cookie}}},pattern=^https?:\/\/ly\-sta\.longhu\.net\/udid\/(c1|w1),requires-body=1,max-size=0,timeout=60,script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/lhtj.js,script-update-interval=86400
+# 开关「龙湖天街获取设备指纹」：填 http-request 启用（默认 generic 关闭），打开后进一次小程序签到页即可（短 Param 带 If-None-Match 时脚本会摘掉该头强制 SDK 重发完整指纹），抓顶象完整设备指纹 Param 写进 boxjs 的 lhtj_dx_param
+龙湖天街获取设备指纹 = type={{{龙湖天街获取设备指纹}}},pattern=^https?:\/\/ly\-sta\.longhu\.net\/udid\/(c1|w1),requires-body=1,max-size=0,timeout=60,script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/lhtj.js,script-update-interval=86400
 # 开关「慢慢买获取Cookie」：填 http-response 启用（默认 generic 关闭）
 慢慢买获取Cookie = type={{{慢慢买获取Cookie}}},pattern=^https?:\/\/apapia\.manmanbuy\.com\/index_json\.ashx,requires-body=1,max-size=0,timeout=600,script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/manmanbuy_sign.js,script-update-interval=86400
 # 开关「一点万象获取Cookie」：填 http-request 启用（默认 generic 关闭）

@@ -39,7 +39,7 @@ hostname = gw2c-hw-open.longfor.com, ly-sta.longhu.net
 [rewrite_local]
 ^https?:\/\/gw2c\-hw\-open\.longfor\.com\/lmarketing\-task\-api\-mvc\-prod\/openapi\/task\/v1\/signature\/clock url script-request-body https://raw.githubusercontent.com/jy0703/scripts/main/scripts/lhtj.js
 
-^https?:\/\/ly\-sta\.longhu\.net\/udid\/c1 url script-request-body https://raw.githubusercontent.com/jy0703/scripts/main/scripts/lhtj.js
+^https?:\/\/ly\-sta\.longhu\.net\/udid\/(c1|w1) url script-request-body https://raw.githubusercontent.com/jy0703/scripts/main/scripts/lhtj.js
 
 ^https?:\/\/gw2c\-hw\-open\.longfor\.com\/llt\-gateway\-prod\/api\/v1\/activity\/auth\/lottery\/(sign|chance|click) url script-request-body https://raw.githubusercontent.com/jy0703/scripts/main/scripts/lhtj.js
 
@@ -312,6 +312,8 @@ async function refreshDxHeaders(user) {
 // 抓包获取真机设备指纹：c1（H5）完整指纹在请求头 Param，平时只带短 Param + If-None-Match 校验缓存 token，
 // 摘掉 If-None-Match 可强制 SDK 重新签发完整 Param；w1（原生）是 POST 表单 body「Param=<urlencoded>」。
 const DX_TIP_KEY = 'lhtj_dx_tip_at';
+const DX_SAVED_AT_KEY = 'lhtj_dx_saved_at';   // 上次保存完整指纹的时间（本地去重用，不写 boxjs）
+const DX_DEDUPE_MS = 60 * 1000;               // 同批 SDK 会连发多条完整 Param，60 秒内只认第一条
 let DX_DONE_OPTS = null;   // 需要改写请求头时暂存给入口的 $.done(...)
 function CaptureDxParam() {
     try {
@@ -348,7 +350,13 @@ function CaptureDxParam() {
             return;
         }
         if (String(getEnv(DX_PARAM_KEY) || '') === param) return;
+        const now = Date.now();
+        if (now - Number(getEnv(DX_SAVED_AT_KEY) || 0) < DX_DEDUPE_MS) {
+            $.log(`[DXRisk] 重复设备指纹（${param.length} 字符，60 秒内已保存过），跳过不写 boxjs`);
+            return;
+        }
         $.setdata(param, DX_PARAM_KEY);
+        $.setdata(String(now), DX_SAVED_AT_KEY);
         pushDaidai({ boxjs: [[DX_PARAM_KEY, param]] });
         $.Messages.push(`🎉设备指纹获取成功!（${param.length} 字符）`);
         $.log(`🎉 设备指纹获取成功（${param.length} 字符）→ ${DX_PARAM_KEY}`);
