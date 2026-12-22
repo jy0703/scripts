@@ -239,27 +239,29 @@ function patchCookieAcwTc(cookie) {
 }
 
 // 算法 2（x-lf-dxrisk-token）：解析 ly-sta 回包。带 Param 是纯 JSON，不带 Param 是 JSONP `_callback({&quot;data&quot;...})`，统一剥壳再取 data
+// 返回 { status, token }：status=1 表示 If-None-Match 缓存 token 校验有效，status=2 表示新签发
 function parseDxToken(raw) {
-    if (!raw) return '';
+    if (!raw) return { status: 0, token: '' };
     let s = String(raw).replace(/&quot;/g, '"');
     const jp = /^\s*[A-Za-z_$][\w$]*\(([\s\S]*)\)\s*;?\s*$/.exec(s);
     if (jp) s = jp[1];
     const j = $.toObj(s, null);
     if (j && typeof j === 'object') {
+        const status = Number(j.status);
         const tok = String(j.data || '');
-        const okStatus = Number(j.status) === 1 || Number(j.status) === 2;
-        return okStatus && /^[0-9a-fA-F]{8}[A-Za-z0-9]{32,33}$/.test(tok) ? tok : '';
+        const okStatus = status === 1 || status === 2;
+        return { status, token: okStatus && /^[0-9a-fA-F]{8}[A-Za-z0-9]{32,33}$/.test(tok) ? tok : '' };
     }
     const m = s.match(/"data"\s*:\s*"([0-9a-fA-F]{8}[A-Za-z0-9]{32,33})"/);
-    return m ? m[1] : '';
+    return m ? { status: 2, token: m[1] } : { status: 0, token: '' };
 }
 
-// 向 ly-sta 换新的 x-lf-dxrisk-token；失败返回 ''（调用方沿用旧值）
-// 优先带 boxjs 抓包得到的设备指纹 Param（lhtj_dx_param），带指纹没换到就退回不带 Param 直签
-async function fetchDxRiskToken() {
+// 按小程序 SDK 逻辑换 x-lf-dxrisk-token：先拿缓存 token 带 If-None-Match + 设备指纹 Param 做校验，
+// status=1（token valid）直接沿用；status=2 用新签的；校验没过再去掉 If-None-Match 重新签（带 Param → 无 Param 直签）
+async function fetchDxRiskToken(cachedToken) {
     const captured = String(getEnv(DX_PARAM_KEY) || '').trim();
     const param = captured.length >= DX_FULL_PARAM_MIN ? captured : '';
-    const tryGet = async (p) => {
+    const tryGet = async (p, ifNoneMatch) => {
         const opts = {
             url: DX_TOKEN_URL,
             headers: {
@@ -270,6 +272,7 @@ async function fetchDxRiskToken() {
             }
         };
         if (p) opts.headers['Param'] = p;
+        if (ifNoneMatch) opts.headers['If-None-Match'] = ifNoneMatch;
         // Loon / QuanX 的 timeout 是毫秒，Surge 是秒；Node 的 got 不传 timeout（由 Request 的 15s 超时兜底）
         if (!$.isNode()) opts.timeout = (typeof $.isLoon === 'function' && $.isLoon()) || (typeof $.isQuanX === 'function' && $.isQuanX()) ? 15000 : 15;
         try {
@@ -277,14 +280,22 @@ async function fetchDxRiskToken() {
             return parseDxToken(typeof result === 'string' ? result : $.toStr(result));
         } catch (e) {
             $.log(`[DXRisk] ❌ 调用 ${DX_TOKEN_URL} 失败: ${e.message || e}`);
-            return '';
+            return { status: 0, token: '' };
         }
     };
-    const token = await tryGet(param);
-    if (token) return token;
+    if (cachedToken) {
+        const v = await tryGet(param, cachedToken);
+        if (v.token && v.status === 1) {
+            $.log('[DXRisk] 缓存 token 校验有效（token valid），沿用缓存');
+            return v.token;
+        }
+        if (v.token && v.status === 2) return v.token;
+    }
+    const t1 = await tryGet(param, '');
+    if (t1.token) return t1.token;
     if (!param) return '';
     $.log('[DXRisk] 带 Param 未换到 token（指纹可能过期），改走不带 Param 直签');
-    return await tryGet('');
+    return (await tryGet('', '')).token;
 }
 
 // 每个账号开跑前调用：acw_tc 现生成写回 user.cookie；x-lf-dxrisk-token 现签（5 分钟内存缓存，一台设备一份）；失败沿用抓包旧值
@@ -294,11 +305,13 @@ async function refreshDxHeaders(user) {
         if ($.dxToken && (Date.now() - $.dxToken.ts) < DX_TOKEN_TTL_MS) {
             user['x-lf-dxrisk-token'] = $.dxToken.token;
         } else {
-            const token = await fetchDxRiskToken();
+            const oldToken = user['x-lf-dxrisk-token'];
+            const token = await fetchDxRiskToken(oldToken);
             if (token) {
                 $.dxToken = { token, ts: Date.now() };
                 user['x-lf-dxrisk-token'] = token;
-                $.log(`[DXRisk] x-lf-dxrisk-token 已刷新（${token.slice(0, 8)}…，${token.length} 位）`);
+                if (token === oldToken) $.log(`[DXRisk] x-lf-dxrisk-token 校验有效，沿用缓存（${token.slice(0, 8)}…，${token.length} 位）`);
+                else $.log(`[DXRisk] x-lf-dxrisk-token 已刷新（${token.slice(0, 8)}…，${token.length} 位）`);
             } else {
                 $.log('[DXRisk] ⚠️ 未换到新的 x-lf-dxrisk-token，沿用抓包旧值');
             }
