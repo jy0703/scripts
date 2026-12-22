@@ -365,6 +365,17 @@ function CaptureDxParam() {
     }
 }
 
+// clock 偶发 8040016（跨天/瞬断），隔 2 秒重试最多 2 次
+async function signClockWithRetry(options) {
+    let result = await Request(options);
+    for (let i = 0; i < 2 && String(result?.code) === '8040016'; i++) {
+        $.log(`[DXRisk] clock 返回 8040016，2 秒后重试(${i + 1}/2)`);
+        await new Promise(r => setTimeout(r, 2000));
+        result = await Request(options);
+    }
+    return result;
+}
+
 function judgeClock(result) {
     const code = String(result?.code ?? '');
     const data = result?.data || {};
@@ -414,7 +425,7 @@ async function doMiniProgramSign(user) {
             }
         }
 
-        const result = await Request(options);
+        const result = await signClockWithRetry(options);
         const j = judgeClock(result);
 
         if (!j.ok) {
@@ -460,7 +471,7 @@ async function doAppSign(user) {
             }
         };
 
-        const result = await Request(options);
+        const result = await signClockWithRetry(options);
         const j = judgeClock(result);
 
         if (!j.ok) {
