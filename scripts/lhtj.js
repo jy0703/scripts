@@ -256,11 +256,21 @@ function parseDxToken(raw) {
     return m ? { status: 2, token: m[1] } : { status: 0, token: '' };
 }
 
-// 按小程序 SDK 逻辑换 x-lf-dxrisk-token：先拿缓存 token 带 If-None-Match + 设备指纹 Param 做校验，
-// status=1（token valid）直接沿用；status=2 用新签的；校验没过再去掉 If-None-Match 重新签（带 Param → 无 Param 直签）
+// 业务网关不认跨天旧 token（c1 仍回 token valid，但 clock 回 8040016），只允许沿用当天签发的缓存 token
+function isTodayToken(tok) {
+    const m = /^([0-9a-fA-F]{8})/.exec(String(tok || ''));
+    if (!m) return false;
+    const d = new Date(parseInt(m[1], 16) * 1000);
+    const now = new Date();
+    return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+}
+
+// 按小程序 SDK 逻辑换 x-lf-dxrisk-token：当天签发的缓存 token 带 If-None-Match + 设备指纹 Param 做校验，
+// status=1（token valid）直接沿用；status=2 用新签的；校验没过或缓存是往天的，去掉 If-None-Match 重新签（带 Param → 无 Param 直签）
 async function fetchDxRiskToken(cachedToken) {
     const captured = String(getEnv(DX_PARAM_KEY) || '').trim();
     const param = captured.length >= DX_FULL_PARAM_MIN ? captured : '';
+    const cached = isTodayToken(cachedToken) ? cachedToken : '';
     const tryGet = async (p, ifNoneMatch) => {
         const opts = {
             url: DX_TOKEN_URL,
@@ -283,13 +293,15 @@ async function fetchDxRiskToken(cachedToken) {
             return { status: 0, token: '' };
         }
     };
-    if (cachedToken) {
-        const v = await tryGet(param, cachedToken);
+    if (cached) {
+        const v = await tryGet(param, cached);
         if (v.token && v.status === 1) {
             $.log('[DXRisk] 缓存 token 校验有效（token valid），沿用缓存');
             return v.token;
         }
         if (v.token && v.status === 2) return v.token;
+    } else if (cachedToken) {
+        $.log('[DXRisk] 缓存 token 非当日签发，不沿用，重新签发');
     }
     const t1 = await tryGet(param, '');
     if (t1.token) return t1.token;
