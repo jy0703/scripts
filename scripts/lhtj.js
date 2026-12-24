@@ -3,8 +3,8 @@
  * 活动规则：每日签到获得积分、珑珠奖励，可参与抽奖
  * 脚本说明：支持多账号，支持 NE / Node.js 环境。
  * 环境变量：lhtj_data、lhtj_dx_param、lhtj_debug、lhtj_lottery_app
- * 更新时间：2026-12-25 定时任务运行前现刷 x-lf-dxrisk-token（缓存 token 先带 If-None-Match 校验，token valid 则沿用，否则无 Param 直签）和 cookie 里的 acw_tc；
- *           设备指纹由「获取设备指纹」抓包写入 boxjs 的 lhtj_dx_param（仅留存，不带 Param 签 token，否则业务网关回 8040016）
+ * 更新时间：2026-12-25 定时任务运行前现刷 x-lf-dxrisk-token（缓存 token 先带 If-None-Match 校验，token valid 则沿用，否则带设备指纹 Param 现签、失败回落直签）和 cookie 里的 acw_tc；
+ *           设备指纹由「获取设备指纹」抓包写入 boxjs 的 lhtj_dx_param，未抓到时不带 Param 直签
 
 ------------------ Surge 配置 ------------------
 
@@ -256,10 +256,12 @@ function parseDxToken(raw) {
     return m ? { status: 2, token: m[1] } : { status: 0, token: '' };
 }
 
-// 按小程序 SDK 逻辑换 x-lf-dxrisk-token：先拿缓存 token 带 If-None-Match 校验，status=1（token valid）沿用；
-// 否则无 Param 直签（带抓包设备指纹 Param 换到的 token 会被业务网关判无效回 8040016）
+// 按小程序 SDK 逻辑换 x-lf-dxrisk-token：缓存 token 带 If-None-Match 校验，status=1（token valid）沿用；
+// 否则带 boxjs 抓包设备指纹 Param 向 ly-sta 现签，带 Param 没换到就退回无 Param 直签
 async function fetchDxRiskToken(cachedToken) {
-    const tryGet = async (ifNoneMatch) => {
+    const captured = String(getEnv(DX_PARAM_KEY) || '').trim();
+    const param = captured.length >= DX_FULL_PARAM_MIN ? captured : '';
+    const tryGet = async (p, ifNoneMatch) => {
         const opts = {
             url: DX_TOKEN_URL,
             headers: {
@@ -269,6 +271,7 @@ async function fetchDxRiskToken(cachedToken) {
                 'User-Agent': DX_UA
             }
         };
+        if (p) opts.headers['Param'] = p;
         if (ifNoneMatch) opts.headers['If-None-Match'] = ifNoneMatch;
         // Loon / QuanX 的 timeout 是毫秒，Surge 是秒；Node 的 got 不传 timeout（由 Request 的 15s 超时兜底）
         if (!$.isNode()) opts.timeout = (typeof $.isLoon === 'function' && $.isLoon()) || (typeof $.isQuanX === 'function' && $.isQuanX()) ? 15000 : 15;
@@ -281,14 +284,18 @@ async function fetchDxRiskToken(cachedToken) {
         }
     };
     if (cachedToken) {
-        const v = await tryGet(cachedToken);
+        const v = await tryGet(param, cachedToken);
         if (v.token && v.status === 1) {
             $.log('[DXRisk] 缓存 token 校验有效（token valid），沿用缓存');
             return v.token;
         }
         if (v.token && v.status === 2) return v.token;
     }
-    return (await tryGet('')).token;
+    const t1 = await tryGet(param, '');
+    if (t1.token) return t1.token;
+    if (!param) return '';
+    $.log('[DXRisk] 带 Param 未换到 token（指纹可能过期），改走不带 Param 直签');
+    return (await tryGet('', '')).token;
 }
 
 // 每个账号开跑前调用：acw_tc 现生成写回 user.cookie；x-lf-dxrisk-token 现签（5 分钟内存缓存，一台设备一份）；失败沿用抓包旧值
