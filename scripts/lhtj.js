@@ -3,7 +3,7 @@
  * 活动规则：每日签到获得积分、珑珠奖励，可参与抽奖
  * 脚本说明：支持多账号，支持 NE / Node.js 环境。
  * 环境变量：lhtj_data、lhtj_dx_param、lhtj_debug、lhtj_lottery_app
- * 更新时间：2026-12-24 定时任务运行前现刷 x-lf-dxrisk-token（当天缓存先带 If-None-Match 校验，无效则无 Param 直签）和 cookie 里的 acw_tc；
+ * 更新时间：2026-12-25 定时任务运行前现刷 x-lf-dxrisk-token（缓存 token 先带 If-None-Match 校验，token valid 则沿用，否则无 Param 直签）和 cookie 里的 acw_tc；
  *           设备指纹由「获取设备指纹」抓包写入 boxjs 的 lhtj_dx_param（仅留存，不带 Param 签 token，否则业务网关回 8040016）
 
 ------------------ Surge 配置 ------------------
@@ -256,19 +256,9 @@ function parseDxToken(raw) {
     return m ? { status: 2, token: m[1] } : { status: 0, token: '' };
 }
 
-// 业务网关不认跨天旧 token（c1 仍回 token valid，但 clock 回 8040016），只允许沿用当天签发的缓存 token
-function isTodayToken(tok) {
-    const m = /^([0-9a-fA-F]{8})/.exec(String(tok || ''));
-    if (!m) return false;
-    const d = new Date(parseInt(m[1], 16) * 1000);
-    const now = new Date();
-    return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
-}
-
-// 向 ly-sta 换 x-lf-dxrisk-token：当天签发的缓存 token 先带 If-None-Match 校验，status=1（token valid）沿用；
+// 按小程序 SDK 逻辑换 x-lf-dxrisk-token：先拿缓存 token 带 If-None-Match 校验，status=1（token valid）沿用；
 // 否则无 Param 直签（带抓包设备指纹 Param 换到的 token 会被业务网关判无效回 8040016）
 async function fetchDxRiskToken(cachedToken) {
-    const cached = isTodayToken(cachedToken) ? cachedToken : '';
     const tryGet = async (ifNoneMatch) => {
         const opts = {
             url: DX_TOKEN_URL,
@@ -290,15 +280,13 @@ async function fetchDxRiskToken(cachedToken) {
             return { status: 0, token: '' };
         }
     };
-    if (cached) {
-        const v = await tryGet(cached);
+    if (cachedToken) {
+        const v = await tryGet(cachedToken);
         if (v.token && v.status === 1) {
             $.log('[DXRisk] 缓存 token 校验有效（token valid），沿用缓存');
             return v.token;
         }
         if (v.token && v.status === 2) return v.token;
-    } else if (cachedToken) {
-        $.log('[DXRisk] 缓存 token 非当日签发，不沿用，重新签发');
     }
     return (await tryGet('')).token;
 }
