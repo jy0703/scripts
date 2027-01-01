@@ -7,28 +7,30 @@
  *          日常任务走同账号 H5 接口；原生接口按 V005 现场签名（请求路径+ce+13位时间戳+请求体）。
  *          每日执行：签到（新人七日/普通自动分流）、社区入口、听歌领奖；
  *          听歌开启后按 MP3 实际时长真实计时、每 10 秒上报一次并独立核对服务端增量；
+ *          国风说唱地带开启后真实拉取国风歌曲 MP3 / 视频 TS 分片并实播计时，达标后用融合 SDK 握手得到的 tk 生成 fkToken 领取；
  *          评论与彩铃是真实副作用（公开评论/改变本人铃音），默认关闭。
  * 配置说明：boxjs「咪咕音乐签到」中：
  *          - migu_data          手机号@密码，多个用 & 或换行分隔；密码含 & / @ 时用 JSON：[{"phone":"138...","password":"..."}]
  *          - migu_listen        默认 true：真实计时听歌上报（需能取到音频二进制，Node / Quantumult X 可解析 MP3）
  *          - migu_listen_seconds 本次最多实播秒数，默认 1800（1..1800），全部档位达标提前结束
+ *          - migu_gfdd          默认 true：国风说唱地带听歌/视频各真实播放至 20 分钟并领取（每项最多 20 分钟，可设 false 仅领取已达标项）
  *          - migu_comment       默认 false：公开发一条歌曲评论（每天最多一条）；歌曲自动从「咪咕尖叫榜·全网热歌榜」公开接口读取（取带 songId 的条目、优先非 VIP），按北京时间逐日轮换，同一天重复运行不换歌
  *          - migu_comment_text  评论正文，支持用 | 或换行写多条，每天随机取一条（当天重复运行沿用同一条），默认「旋律很好听，支持好音乐。」（每条 1..120 字，不含链接/@）
  *          - migu_ringtone      默认 false：从「一日一铃」免费库随机设置一条，会改变本人彩铃
  *          - migu_ip            可选：生成 ce 时使用的客户端地址，留空用本机/出口 IP
  *          - migu_debug         调试模式
  *          Node 环境变量同名可用
- * 更新时间：2026-10-30
+ * 更新时间：2027-01-01
 
 ------------------ Surge 配置 ------------------
 
 [Script]
-咪咕音乐签到 = type=cron,cronexp="0 8 * * *",wake-system=1,timeout=3600,script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/migu_sign.js,script-update-interval=0
+咪咕音乐签到 = type=cron,cronexp="0 8 * * *",wake-system=1,timeout=5400,script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/migu_sign.js,script-update-interval=0
 
 ------------------- Loon 配置 -------------------
 
 [Script]
-cron "0 8 * * *" script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/migu_sign.js, timeout=3600, tag=咪咕音乐签到
+cron "0 8 * * *" script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/migu_sign.js, timeout=5400, tag=咪咕音乐签到
 
 --------------- Quantumult X 配置 ---------------
 
@@ -79,6 +81,31 @@ const RBT_SET_TO_PLAY = '/ringbacktone/vrbt-set-to-play/v2.0';
 const RBT_PAGE_ID = '69df566b1dec4544e9c1ca00';
 const COMMENT_RANK_ID = '83048887';
 const RANK_INFO = '/pc/bmw/rank/rank-info/v1.0';
+const GFDD_TASKS = '/act-jbzx/query-tasks';
+const GFDD_CLAIM = '/act-jbzx/inner-task-report';
+const GFDD_VIDEO_HOSTS = '/v2.1/danmaku/liveServerHosts.do';
+const PLAY_LOG_ORIGIN = 'https://app.log.nf.migu.cn';
+const PLAY_LOG_PATH = '/log/binToKafka';
+const FK_TOKEN_ORIGIN = 'https://rcsdk.migu.cn';
+const FK_UP_PATH = '/v4/j/up';
+const FK_PRODUCT_ID = 'YD00800801737572';
+const FK_VERSION = '2.1.5';
+const FK_VK = 'd44593ca';
+const GFDD_LISTEN_PARAMS = [['albumId', '1147700094'], ['contentId', '600931000000844152'],
+    ['lowerQualityContentId', '600931000000844152'], ['netType', '00'], ['resourceType', '2'],
+    ['songId', '1147700106'], ['toneFlag', 'PQ']];
+const GFDD_VIDEO = {
+    taskId: 'gfdd-video', label: '国风视频', event: '视频/播放/计时',
+    concertId: '94668842', liveId: '657367216', liveType: '1', resId: '94668842',
+    title: '国风说唱地带', totalDuration: 3206000, quality: 4, cFrom: 'D06_0635_yyflzx'
+};
+const GFDD_SONG = {
+    taskId: 'gfdd-song', label: '国风听歌', event: '歌曲/播放/计时',
+    songId: '1147700106', listId: '1147700094', contentId: '600931000000844152',
+    copyrightId: '60023000055', songName: 'SEXYDRILLCypher',
+    singer: 'CVN源仔|Cougar46|陈近南|李晓辉', totalDuration: 226716,
+    authorId: '1141056466|1147700104|1136072418|1002042281'
+};
 
 // 官方 APK 签名证书字符（公开常量）、App 侧静态编码表，均为 py 源码原值
 const APK_CERT_PREFIX = '308202333082019ca00302010202044d';
@@ -129,6 +156,11 @@ allow('GET', SONGS, API_ORIGIN, true);
 allow('GET', LISTEN_URL, API_ORIGIN, true);
 allow('POST', SONG_REPORT, API_ORIGIN, true);
 allow('POST', RECEIVE_REWARD, API_ORIGIN, true);
+allow('GET', GFDD_TASKS, API_ORIGIN, false);
+allow('POST', GFDD_CLAIM, API_ORIGIN, false);
+allow('GET', GFDD_VIDEO_HOSTS, API_ORIGIN, true);
+allow('POST', PLAY_LOG_PATH, PLAY_LOG_ORIGIN, true);
+allow('POST', FK_UP_PATH, FK_TOKEN_ORIGIN, false);
 
 class MiguError extends Error { }
 
@@ -257,6 +289,109 @@ function v005Sign(target, ce, timestamp, body) {
     return mgSignBytes(canonical);
 }
 
+// ---- 融合 SDK 握手与 fkToken（纯 JS 复刻，不依赖浏览器/无头环境） ----
+
+const RNC_SBOX = hexToBytes('a7be3f3933fa8c5fcf86c4b6908b569ba1e26c1a6d7cfbf60ae4b00e074a194dac4b73e7f898541159a39d08183b76eedee3ed341e6685d2357440158394b1ff03a9004cbbb5ca7dcb7f41489a16e03dcc9c71eb3c9796685b1d01b4d56193a6e1f1a2470445c191ae49c5d82765dc82c350f263387a24a502fcbf442e2dddaad0e936d9ea22b89275307b42518fbc3a626ba806d4ecd6d725f50cc8c72fefa4551ccd6fc9b2b7ab954f815c7264c6e51f4eaf99885a79892b1b60a0b3526e57ba5d178d370958847eb9fd28f9ce0bc023f4148a2adfe632126769057043d3bd8eda0df7872629f3809ef05310e83113216afe202c460fc23e789f77d1addb5e');
+const RNC_ALPHA = 'MB.CfHUzEeJpsuGkgNwhqiSaI4Fd9L6jYKZAxn1/Vml0c5rbXRP+8tD3QTO2vWyo';
+const B64_ALPHA = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+function bytesToBase64(bytes) {
+    let out = '';
+    for (let i = 0; i < bytes.length; i += 3) {
+        const a = bytes[i] & 255;
+        const b = i + 1 < bytes.length ? bytes[i + 1] & 255 : 0;
+        const c = i + 2 < bytes.length ? bytes[i + 2] & 255 : 0;
+        out += B64_ALPHA.charAt((a >>> 2) & 63) + B64_ALPHA.charAt(((a << 4) & 48) + ((b >>> 4) & 15));
+        out += i + 1 < bytes.length ? B64_ALPHA.charAt(((b << 2) & 60) + ((c >>> 6) & 3)) : '=';
+        out += i + 2 < bytes.length ? B64_ALPHA.charAt(c & 63) : '=';
+    }
+    return out;
+}
+
+function base64ToBytes(text) {
+    const s = String(text || '').replace(/=+$/, '');
+    if (!/^[A-Za-z0-9+/_-]*$/.test(s)) throw new MiguError('Base64 字符串格式异常');
+    const norm = s.replace(/-/g, '+').replace(/_/g, '/');
+    const out = [];
+    for (let i = 0; i < norm.length; i += 4) {
+        const c0 = B64_ALPHA.indexOf(norm.charAt(i));
+        const c1 = B64_ALPHA.indexOf(norm.charAt(i + 1));
+        if (c0 < 0 || c1 < 0) throw new MiguError('Base64 字符串格式异常');
+        const c2 = i + 2 < norm.length ? B64_ALPHA.indexOf(norm.charAt(i + 2)) : -1;
+        const c3 = i + 3 < norm.length ? B64_ALPHA.indexOf(norm.charAt(i + 3)) : -1;
+        out.push(((c0 << 2) | (c1 >>> 4)) & 255);
+        if (c2 >= 0) {
+            out.push((((c1 & 15) << 4) | (c2 >>> 2)) & 255);
+            if (c3 >= 0) out.push((((c2 & 3) << 6) | c3) & 255);
+        }
+    }
+    return out;
+}
+
+function crc32Hex(bytes) {
+    let crc = 0xffffffff;
+    for (let i = 0; i < bytes.length; i++) {
+        crc ^= bytes[i] & 255;
+        for (let k = 0; k < 8; k++) crc = ((crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0)) >>> 0;
+    }
+    return ('00000000' + ((crc ^ 0xffffffff) >>> 0).toString(16)).slice(-8);
+}
+
+function rncB64(bytes) {
+    let out = '';
+    for (let i = 0; i < bytes.length; i += 3) {
+        const n = Math.min(3, bytes.length - i);
+        const a = bytes[i] & 255, b = n > 1 ? bytes[i + 1] & 255 : 0, c = n > 2 ? bytes[i + 2] & 255 : 0;
+        out += RNC_ALPHA.charAt((a >>> 2) & 63) + RNC_ALPHA.charAt(((a << 4) & 48) + ((b >>> 4) & 15));
+        out += n > 1 ? RNC_ALPHA.charAt(((b << 2) & 60) + ((c >>> 6) & 3)) : '7';
+        out += n > 2 ? RNC_ALPHA.charAt(c & 63) : '7';
+    }
+    return out;
+}
+
+function rncEncryptD(data) {
+    const plain = data.slice();
+    const crcBytes = strBytes(crc32Hex(plain));
+    plain.push.apply(plain, crcBytes);
+    const n = plain.length;
+    const pad = n % 64 <= 60 ? 64 - (n % 64) - 4 : 128 - (n % 64) - 4;
+    for (let i = 0; i < pad; i++) plain.push(0);
+    plain.push((n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255);
+    const fixed = strBytes('fd6a43ae25f74398b61c03c83be37449');
+    const rnd = [];
+    for (let i = 0; i < 4; i++) rnd.push(Math.floor(Math.random() * 256));
+    const key = [];
+    for (let i = 0; i < 64; i++) key.push((fixed[i % fixed.length] ^ rnd[i % 4]) & 255);
+    let iv = key.slice();
+    const out = rnd.slice();
+    for (let off = 0; off < plain.length; off += 64) {
+        let block = plain.slice(off, off + 64);
+        block = block.map(function (v, i) { return (v ^ ((0x76 + i) & 255)) & 255; });
+        block = block.map(function (v, i) { return (v + (0xda - i)) & 255; });
+        block = block.map(function (v) { return (v + 0x96) & 255; });
+        block = block.map(function (v, i) { return (v ^ ((0x5c - i) & 255)) & 255; });
+        block = block.map(function (v, i) {
+            const x = (v ^ key[i]) & 255;
+            const y = (x + iv[i]) & 255;
+            return (y ^ iv[i]) & 255;
+        });
+        iv = block.map(function (v) { return RNC_SBOX[RNC_SBOX[v]]; });
+        out.push.apply(out, iv);
+    }
+    return rncB64(out);
+}
+
+function rncFkToken(tk, rnd) {
+    const raw = base64ToBytes(tk);
+    if (raw.length !== 24) throw new MiguError('融合 SDK tk 长度异常');
+    const r = [];
+    for (let i = 0; i < 4; i++) r.push(rnd && i < rnd.length ? (rnd[i] & 255) : Math.floor(Math.random() * 256));
+    const out = [];
+    for (let i = 0; i < raw.length; i++) out.push((raw[i] ^ r[i % 4]) & 255);
+    out.push.apply(out, r);
+    return bytesToBase64(out).replace(/\+/g, '-').replace(/\//g, '_');
+}
+
 // ---- HTTP / 工具 ----
 
 function hget(headers, name) {
@@ -299,6 +434,27 @@ function parseJson(text, what) {
     const obj = $.toObj(String(text || ''), null);
     if (!obj || typeof obj !== 'object') throw new MiguError((what || '接口') + '返回不是 JSON');
     return obj;
+}
+
+async function fetchRncTk() {
+    const body = {
+        p: FK_PRODUCT_ID, v: FK_VERSION, vk: FK_VK,
+        n: randomHex(32), d: rncEncryptD(strBytes('[]'))
+    };
+    const headers = {
+        'Accept': '*/*',
+        'Content-Type': 'text/plain;charset=UTF-8',
+        'Origin': 'https://h5.nf.migu.cn',
+        'Referer': 'https://h5.nf.migu.cn/app/v4/n/gold-coin-center/index.html',
+        'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 migumobilemusic/8.10.0'
+    };
+    const res = await httpCall('POST', FK_TOKEN_ORIGIN + FK_UP_PATH, headers, JSON.stringify(body), 20000);
+    if (statusOf(res) !== 200) throw new MiguError('融合 SDK 握手未返回 200（HTTP ' + statusOf(res) + '）');
+    const obj = parseJson(bodyOf(res), '融合 SDK 握手');
+    if (Number(obj.code) !== 200 || !obj.data || typeof obj.data.tk !== 'string' || !/^[A-Za-z0-9+/]{32}$/.test(obj.data.tk)) {
+        throw new MiguError('融合 SDK 握手未返回有效 tk');
+    }
+    return obj.data.tk;
 }
 
 function encodeQuery(pairs) {
@@ -856,6 +1012,12 @@ class MiguClient {
         }
         if (path === RBT_SET_TO_PLAY && (opts.params !== undefined || opts.payload === undefined || JSON.stringify(opts.payload) !== this.verifiedDailyPayload)) throw new MiguError('每日推荐设置未通过本次鉴权核验');
         if ((path === RBT_DAILY_PAGE || path === RBT_DAILY_GROUP || path === RBT_DAILY_SOURCE || path === RBT_NEXT_OP || path === RBT_PRICE) && opts.payload !== undefined) throw new MiguError('每日推荐只读查询不接受请求体');
+        if (path === GFDD_TASKS && (opts.params !== undefined || opts.payload !== undefined)) throw new MiguError('国风任务查询不接受操作参数');
+        if (path === GFDD_CLAIM) {
+            const p = opts.payload;
+            if (!p || Object.keys(p).length !== 2 || (p.taskId !== 'gfdd-video' && p.taskId !== 'gfdd-song') ||
+                typeof p.fkToken !== 'string' || !/^[A-Za-z0-9_-]{38}==$/.test(p.fkToken)) throw new MiguError('国风领取参数不合法');
+        }
 
         const params = opts.params || [];
         const qs = encodeQuery(params);
@@ -1405,6 +1567,206 @@ class MiguClient {
         const claimed = await this.claimListening();
         return { skipped: false, added: total, claimed: claimed, before: null, after: before };
     }
+
+    // ---- 国风说唱地带（真实播放 + 真实计时上报 + fkToken 领取） ----
+    async gfddTasks() {
+        const data = await this.send('GET', API_ORIGIN, GFDD_TASKS);
+        if (!Array.isArray(data) || !data.length) throw new MiguError('国风任务列表结构变化');
+        const out = {};
+        [GFDD_VIDEO, GFDD_SONG].forEach(function (cfg) {
+            const matches = data.filter(function (t) { return t && t.id === cfg.taskId; });
+            if (matches.length !== 1) throw new MiguError('国风任务未开放或 ID 变化：' + cfg.taskId);
+            const t = matches[0];
+            ['time', 'completeTime', 'needCompleteTime', 'needTime'].forEach(function (k) {
+                if (typeof t[k] !== 'number' || t[k] < 0) throw new MiguError(cfg.label + '任务计数格式变化');
+            });
+            if (t.needTime < 1000 || t.needTime > 3600000) throw new MiguError(cfg.label + '任务门槛异常');
+            out[cfg.taskId] = {
+                id: cfg.taskId, time: Math.floor(t.time), isTaskTime: !!t.isTaskTime,
+                completeTime: t.completeTime, needCompleteTime: t.needCompleteTime, needTime: t.needTime
+            };
+        });
+        return out;
+    }
+
+    async gfddPostLog(eventName, params) {
+        const ce = this.ctx.headers.ce;
+        const ts = String(Date.now());
+        const meta = {
+            uRole: '0', ce: ce, version: String(this.ctx.headers.version || ''), channel: String(this.ctx.headers.channel || ''),
+            appId: 'music', os: 'Android', platform: '1', language: 'zh-CN', pkgName: String(this.ctx.headers.pkgname || '')
+        };
+        const body = JSON.stringify(meta) + '\n' + JSON.stringify({ isSyncLog: false, name: eventName, time: Date.now(), params: params });
+        const headers = Object.assign({}, this.ctx.headers, {
+            'content-type': 'application/octet-stream', appid: 'music', signversion: 'V005', ce: ce, timestamp: ts,
+            sign: v005Sign(PLAY_LOG_PATH, ce, ts, body)
+        });
+        const res = await httpCall('POST', PLAY_LOG_ORIGIN + PLAY_LOG_PATH, headers, body, 20000);
+        if (statusOf(res) !== 200) throw new MiguError('播放日志未返回 200（HTTP ' + statusOf(res) + '）');
+    }
+
+    async gfddClaim(taskId) {
+        const cfg = taskId === GFDD_VIDEO.taskId ? GFDD_VIDEO : (taskId === GFDD_SONG.taskId ? GFDD_SONG : null);
+        if (!cfg) throw new MiguError('国风任务 ID 异常');
+        const cur = (await this.gfddTasks())[taskId];
+        if (cur.completeTime >= 1) return { skipped: true, reason: 'claimed', drawNum: 0 };
+        if (cur.time < cur.needTime) throw new MiguError(cfg.label + '尚未达到领取时长');
+        const tk = await fetchRncTk();
+        const fkToken = rncFkToken(tk);
+        const data = await this.send('POST', API_ORIGIN, GFDD_CLAIM, { payload: { taskId: taskId, fkToken: fkToken } });
+        if (!data || typeof data.drawNum !== 'number' || data.drawNum < 0) throw new MiguError(cfg.label + '领取响应结构变化');
+        let confirmed = false;
+        const delays = [1, 2, 4, 8];
+        for (let i = 0; i < delays.length; i++) {
+            await sleep(delays[i] * 1000);
+            const st = (await this.gfddTasks())[taskId];
+            if (st.completeTime >= 1) { confirmed = true; break; }
+        }
+        if (!confirmed) throw new MiguError(cfg.label + '领取返回成功但任务未确认完成，不重复提交');
+        $.log(cfg.label + '：已领取并独立核对完成' + (data.drawNum > 0 ? '，+' + data.drawNum + ' AI豆' : ''));
+        return { skipped: false, reason: 'claimed', drawNum: data.drawNum };
+    }
+
+    async gfddWatch(taskId) {
+        const cfg = taskId === GFDD_VIDEO.taskId ? GFDD_VIDEO : (taskId === GFDD_SONG.taskId ? GFDD_SONG : null);
+        if (!cfg) throw new MiguError('国风任务 ID 异常');
+        const isVideo = taskId === GFDD_VIDEO.taskId;
+        let state = (await this.gfddTasks())[taskId];
+        if (state.completeTime >= 1) {
+            $.log(cfg.label + '：今日已完成并领取，跳过');
+            return { taskId: taskId, label: cfg.label, skipped: true, reason: 'claimed', added: 0, time: state.time, needTime: state.needTime, drawNum: 0 };
+        }
+        if (state.time >= state.needTime) {
+            $.log(cfg.label + '：服务端时长已达标，直接领取');
+            const claim = await this.gfddClaim(taskId);
+            return { taskId: taskId, label: cfg.label, skipped: true, reason: 'ready', added: 0, time: state.time, needTime: state.needTime, drawNum: claim.drawNum };
+        }
+
+        let segs = null, baseDir = '', originHost = '', segIdx = 0, segOk = 0, segFail = 0, segBytesTotal = 0;
+        if (isVideo) {
+            $.log(cfg.label + '：获取真实视频地址（concertId=' + GFDD_VIDEO.concertId + '）');
+            const r = await this.send('GET', API_ORIGIN, GFDD_VIDEO_HOSTS, {
+                native: true,
+                params: [['concertId', GFDD_VIDEO.concertId], ['liveId', GFDD_VIDEO.liveId], ['liveType', GFDD_VIDEO.liveType]]
+            });
+            const addr = r && r.hosts && (r.hosts.liveHostAddr || r.hosts.liveHostAddrH5);
+            if (typeof addr !== 'string' || !/^https?:\/\//.test(addr)) throw new MiguError('未取到有效视频播放地址');
+            const m3u8Url = addr;
+            const plRes = await httpCall('GET', m3u8Url, { 'User-Agent': 'MGMobileMusic/8.10.0' }, undefined, 20000);
+            if (statusOf(plRes) !== 200) throw new MiguError('m3u8 未返回 200（HTTP ' + statusOf(plRes) + '）');
+            const playlist = String(bodyOf(plRes) || '');
+            segs = playlist.split(/\r?\n/).map(function (x) { return x.trim(); }).filter(function (x) { return x && x.charAt(0) !== '#'; });
+            if (!segs.length) throw new MiguError('m3u8 中没有分片');
+            const m = m3u8Url.match(/^https?:\/\/[^/]+/);
+            originHost = m ? m[0] : '';
+            baseDir = m3u8Url.split('?')[0].replace(/[^/]*$/, '');
+            $.log(cfg.label + '：m3u8 分片 ' + segs.length + ' 个');
+        } else {
+            $.log(cfg.label + '：获取真实国风歌曲地址（songId=' + GFDD_SONG.songId + '）');
+            const info = await this.send('GET', API_ORIGIN, LISTEN_URL, { native: true, decodeHex: true, params: GFDD_LISTEN_PARAMS });
+            if (!info || typeof info.url !== 'string' || !/^https:\/\//.test(info.url)) throw new MiguError('未取到有效国风歌曲播放地址');
+            if (String(info.freeListenType) !== '0') throw new MiguError('国风歌曲不是完整免费播放类型，不绕过付费限制');
+            const host = String(info.url).replace(/^https:\/\//, '').split(/[\/?#]/)[0].split('@').pop().split(':')[0];
+            if (MEDIA_HOSTS.indexOf(host) < 0) throw new MiguError('国风歌曲地址不是已验证的官方域名');
+            const audio = await downloadAudio(info.url);
+            const parsed = mp3Duration(audio);
+            $.log(cfg.label + '：已下载 ' + audio.length + ' 字节，MP3 实际时长 ' + parsed.seconds.toFixed(2) + ' 秒');
+        }
+
+        const activeSessionId = uuid4().replace(/-/g, '');
+        let playSessionId = uuid4().replace(/-/g, '');
+        const appSessionId = uuid4().replace(/-/g, '');
+        const beforeTime = state.time;
+        let lastTime = state.time;
+        let totalAdded = 0;
+        let trackElapsed = 0;
+        let interval = 0;
+        $.log(cfg.label + '：服务端 ' + secText(state.time) + '/' + secText(state.needTime) + '，开始真实播放');
+
+        while (lastTime < state.needTime) {
+            interval++;
+            if (interval > 240) throw new MiguError(cfg.label + '播放段数超过上限，停止');
+            const waitMs = Math.min(10000, Math.max(1000, state.needTime - lastTime));
+            const start = Date.now();
+            let segInfo = '';
+            if (isVideo) {
+                let okThis = 0, fetched = 0;
+                while (fetched < 3 && segIdx < segs.length) {
+                    const seg = segs[segIdx];
+                    const segUrl = /^https?:\/\//.test(seg) ? seg : (seg.charAt(0) === '/' ? originHost + seg : baseDir + seg);
+                    try {
+                        const sr = await httpCall('GET', segUrl, { 'User-Agent': 'MGMobileMusic/8.10.0' }, undefined, 20000);
+                        const bytes = respBytes(sr);
+                        const sz = bytes ? bytes.length : 0;
+                        if (statusOf(sr) === 200 && sz > 0) { segOk++; okThis++; segBytesTotal += sz; } else { segFail++; }
+                    } catch (e) { segFail++; }
+                    segIdx++;
+                    fetched++;
+                }
+                if (okThis < 3) throw new MiguError(cfg.label + '真实视频分片不足 3 个，停止上报（已取 ' + okThis + '/3）');
+                segInfo = '分片 ' + okThis + '/3，累计 ' + Math.round(segBytesTotal / 1048576) + 'MB，';
+            }
+            let elapsed = Date.now() - start;
+            if (elapsed < waitMs) { await sleep(waitMs - elapsed); elapsed = Date.now() - start; }
+            const measured = Math.min(waitMs, elapsed);
+            if (measured < 1000) throw new MiguError(cfg.label + '实播时间不足，停止上报');
+            totalAdded += measured;
+            trackElapsed += measured;
+
+            let eventName, params;
+            if (isVideo) {
+                eventName = GFDD_VIDEO.event;
+                params = {
+                    activeSessionId: activeSessionId, resType: '2022', doubleColumn: 'false', duration: measured,
+                    index: 0, subResId: GFDD_VIDEO.resId, cFrom: GFDD_VIDEO.cFrom, triggerType: 4,
+                    playSessionId: playSessionId, resId: GFDD_VIDEO.resId, appSessionId: appSessionId,
+                    isStart: false, subResType: '2022', quality: GFDD_VIDEO.quality, progress: Math.min(1, totalAdded / GFDD_VIDEO.totalDuration),
+                    loopCount: 0, autoPlay: false, playDuration: measured, videoTitle: GFDD_VIDEO.title,
+                    pageIdStack: 'MGNFeedViewController,MGUWebViewController', page: 'MGConcertVC',
+                    totalDuration: GFDD_VIDEO.totalDuration, authorId: GFDD_VIDEO.resId
+                };
+            } else {
+                if (trackElapsed > 220000) {
+                    trackElapsed = 0;
+                    playSessionId = uuid4().replace(/-/g, '');
+                }
+                eventName = GFDD_SONG.event;
+                params = {
+                    activeSessionId: activeSessionId, copyrightId: GFDD_SONG.copyrightId, songId: GFDD_SONG.songId,
+                    listId: GFDD_SONG.listId, resType: '2', listType: '2003', duration: measured, playerType: 1,
+                    cFrom: 'D06_0635_yyflzx', songName: GFDD_SONG.songName, triggerType: 4,
+                    playSessionId: playSessionId, resId: GFDD_SONG.contentId,
+                    sourcePath: 'detail_album/' + GFDD_SONG.listId, playMode: '0', singer: GFDD_SONG.singer,
+                    eventFilterType: '00', quality: '020010', progress: Math.min(1, trackElapsed / GFDD_SONG.totalDuration), isStart: false,
+                    appSessionId: appSessionId, playDuration: measured, page: 'MGNFeedViewController',
+                    totalDuration: GFDD_SONG.totalDuration, AISoundScibe: false, authorId: GFDD_SONG.authorId, online: true
+                };
+            }
+            await this.gfddPostLog(eventName, params);
+
+            let cur = null;
+            for (let k = 0; k < 26; k++) {
+                await sleep(k === 0 ? 600 : 1000);
+                cur = (await this.gfddTasks())[taskId];
+                if (cur.time >= lastTime + measured - 5) break;
+            }
+            if (!cur) throw new MiguError(cfg.label + '查询任务状态失败');
+            if (cur.time >= lastTime) lastTime = cur.time;
+            $.log(cfg.label + '：#' + interval + ' ' + segInfo + '实播 ' + secText(measured) + '，服务端 ' +
+                secText(cur.time) + '/' + secText(state.needTime) + (cur.time < beforeTime + totalAdded - 20000 ? '（记账有延迟，继续真实播放核对）' : ''));
+            if (cur.completeTime >= 1) break;
+        }
+
+        const after = (await this.gfddTasks())[taskId];
+        if (after.completeTime < 1 && after.time < after.needTime) {
+            throw new MiguError(cfg.label + '播放结束但服务端时长未达标（' + after.time + '/' + after.needTime + '），不虚报');
+        }
+        const claim = after.completeTime >= 1 ? { skipped: true, drawNum: 0 } : await this.gfddClaim(taskId);
+        return {
+            taskId: taskId, label: cfg.label, skipped: false, reason: 'played', added: totalAdded,
+            time: after.time, needTime: after.needTime, drawNum: claim.drawNum, claimedNow: !claim.skipped
+        };
+    }
 }
 
 // ---- 音频下载与 MP3 时长（耗时校验，不虚报） ----
@@ -1560,6 +1922,37 @@ async function runAccount(account, index) {
         }
     } catch (e) { fail('听歌', e); }
 
+    const gfddList = [
+        { id: GFDD_VIDEO.taskId, label: GFDD_VIDEO.label },
+        { id: GFDD_SONG.taskId, label: GFDD_SONG.label }
+    ];
+    for (let gi = 0; gi < gfddList.length; gi++) {
+        const g = gfddList[gi];
+        try {
+            if ($.gfddOn) {
+                const r = await client.gfddWatch(g.id);
+                if (r.skipped && r.reason === 'claimed') {
+                    lines.push('✅ ' + g.label + ': 今日已领，跳过');
+                } else if (r.skipped && r.reason === 'ready') {
+                    lines.push('✅ ' + g.label + ': 已达标，直接领取' + (r.drawNum > 0 ? ' +' + r.drawNum + ' AI豆' : ''));
+                } else {
+                    const draw = r.claimedNow && r.drawNum > 0 ? '，领取 +' + r.drawNum + ' AI豆' : '，已领';
+                    lines.push('✅ ' + g.label + ': 实播 ' + secText(r.added) + '，服务端 ' + secText(r.time) + draw);
+                }
+            } else {
+                const st = (await client.gfddTasks())[g.id];
+                if (st.completeTime >= 1) {
+                    lines.push('✅ ' + g.label + ': 今日已领');
+                } else if (st.time >= st.needTime) {
+                    const r = await client.gfddClaim(g.id);
+                    lines.push('✅ ' + g.label + ': 已达标领取' + (r.drawNum > 0 ? ' +' + r.drawNum + ' AI豆' : ''));
+                } else {
+                    lines.push('✅ ' + g.label + ': 未开启播放（' + secText(st.time) + '/' + secText(st.needTime) + '）');
+                }
+            }
+        } catch (e) { fail(g.label, e); }
+    }
+
     try {
         const afterBalance = await client.balance();
         const delta = afterBalance - info.balance;
@@ -1681,6 +2074,7 @@ async function sendMsg(message, subtitle) {
     $.commentOn = /^(true|1|yes|on)$/i.test(String(getEnv('migu_comment') || ''));
     $.ringtoneOn = /^(true|1|yes|on)$/i.test(String(getEnv('migu_ringtone') || ''));
     $.listenOn = !/^(false|0|no|off)$/i.test(String(getEnv('migu_listen') || ''));
+    $.gfddOn = !/^(false|0|no|off)$/i.test(String(getEnv('migu_gfdd') || ''));
     $.seconds = parseInt(getEnv('migu_listen_seconds') || '1800', 10);
     $.commentList = parseCommentList(getEnv('migu_comment_text'));
     if (!(($.seconds >= 1 && $.seconds <= 1800))) throw new MiguError('migu_listen_seconds 需在 1..1800');
@@ -1689,6 +2083,7 @@ async function sendMsg(message, subtitle) {
     if (!accounts.length) throw new MiguError('未找到 migu_data 变量，请填写 手机号@密码 ❌');
 
     $.log('共 ' + accounts.length + ' 个账号；听歌' + ($.listenOn ? '开启' : '关闭') +
+        '，国风说唱' + ($.gfddOn ? '开启' : '关闭') +
         '，评论' + ($.commentOn ? '开启' : '关闭') + '，彩铃设置' + ($.ringtoneOn ? '开启' : '关闭'));
     for (let i = 0; i < accounts.length; i++) {
         try {

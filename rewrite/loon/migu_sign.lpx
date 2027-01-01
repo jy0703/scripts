@@ -10,4 +10,4 @@
 cronExpression = input,"0 8 * * *",tag=定时参数,desc=这里需要输入符合 CRON 表达式的参数（听歌跑满约 30 分钟，建议夜间触发）
 
 [Script]
-cron {cronExpression} script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/migu_sign.js,timeout=3600,tag=咪咕音乐签到,enable=true
+cron {cronExpression} script-path=https://raw.githubusercontent.com/jy0703/scripts/main/scripts/migu_sign.js,timeout=5400,tag=咪咕音乐签到,enable=true
