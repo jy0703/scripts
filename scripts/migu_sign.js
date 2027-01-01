@@ -446,7 +446,9 @@ async function fetchRncTk() {
         'Content-Type': 'text/plain;charset=UTF-8',
         'Origin': 'https://h5.nf.migu.cn',
         'Referer': 'https://h5.nf.migu.cn/app/v4/n/gold-coin-center/index.html',
-        'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 migumobilemusic/8.10.0'
+        'User-Agent': 'MGMobileMusic/8.9.5',
+        'ua': 'Android_migu',
+        'platform': 'Android'
     };
     const res = await httpCall('POST', FK_TOKEN_ORIGIN + FK_UP_PATH, headers, JSON.stringify(body), 20000);
     if (statusOf(res) !== 200) throw new MiguError('融合 SDK 握手未返回 200（HTTP ' + statusOf(res) + '）');
