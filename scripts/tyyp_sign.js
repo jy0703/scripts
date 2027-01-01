@@ -1,14 +1,16 @@
 /**
  * 脚本名称：天翼云盘签到
  * 活动规则：每日签到得网盘空间（抽奖活动已收尾，ACT_SIGNIN 恒回次数不足，故不做抽奖）
- * 脚本说明：走 189 门户账密登录 —— udb_login.jsp 取 SSO 跳转 → 登录表单页取 j_rsaKey 公钥
- *          → appConf.do 取 lt/paramId/reqId → loginSubmit.do 提交（账密用该公钥做 PKCS#1 v1.5
- *          RSA 加密，密文 base64 再转 36 进制串并加 {RSA} 前缀）。会话 Cookie 由脚本自收自回
- *          （LT/STK 只下发在 302 上），命中缓存先用业务接口验活，失效自动重登。
+ * 脚本说明：走 189 门户账密登录 —— udb_login.jsp 取 SSO 跳转 → 账号密码登录页(login.html)
+ *          → encryptConf.do 取 RSA 公钥与密文前缀 pre → appConf.do 取 lt/paramId/reqId
+ *          → loginSubmit.do 提交（账密用公钥做 PKCS#1 v1.5 RSA 加密，提交值为 pre+16 进制密文；
+ *          2026-10 改版后登录页已无 j_rsaKey 隐藏域，公钥/前缀由 encryptConf.do 动态下发，
+ *          新版页面内置的 JSEncrypt 直接输出 hex，当前 pre={NRP}）。
+ *          会话 Cookie 由脚本自收自回（LT/STK 只下发在 302 上），命中缓存先用业务接口验活，失效自动重登。
  *          支持 Node.js / Quantumult X / Loon / Surge。
  * 配置说明：boxjs「天翼云盘」区域填写 tyyp_account，格式 账号;密码，多账号以 # 或换行分隔
  *          Node 环境变量同名可用: TYYP_ACCOUNT
- * 更新时间：2026-10-09
+ * 更新时间：2027-01-01
 
 ------------------ Surge 配置 ------------------
 
@@ -139,7 +141,7 @@ async function loginWithCache(acc, force = false) {
     return sess;
 }
 
-// udb_login.jsp → SSO(302 下发 LT/STK) → 表单页(j_rsaKey) → appConf → loginSubmit → toUrl
+// udb_login.jsp → SSO(302 下发 LT/STK) → 登录页(encryptConf 取公钥/pre) → appConf → loginSubmit → toUrl
 async function loginFlow(acc) {
     const jar = {};
 
@@ -154,11 +156,23 @@ async function loginFlow(acc) {
     const formUrl = tab ? joinUrl(page.url, tab[1]) : (/index\.html/.test(page.url) ? page.url.replace('index.html', 'login.html') : '');
     if (!formUrl) throw new Error('未找到登录表单页');
 
-    // ③ 表单页: RSA 公钥；最终 URL 的 query 用于换登录配置
+    // ③ 登录页 + 加密配置：新版页面已无 j_rsaKey，公钥(pre 前缀)由 encryptConf.do 动态下发
     const form = await getPage(formUrl, jar, { referer: page.url });
-    const rsaKey = (/id="j_rsaKey"[^>]*value="([^"]+)"/.exec(form.body || '') || [])[1];
-    if (!rsaKey) throw new Error('登录表单页未返回 j_rsaKey');
     const query = (form.url.split('?')[1] || '');
+    const encRaw = await Request({
+        url: 'https://open.e.189.cn/api/logbox/config/encryptConf.do',
+        method: 'post', body: 'appId=cloud',
+        headers: { 'user-agent': UA_PAGE, 'content-type': 'application/x-www-form-urlencoded; charset=UTF-8', referer: form.url, Cookie: cookieHeader(jar) },
+        _timeout: 25000,
+    });
+    const enc = encRaw && typeof encRaw === 'object' ? encRaw : $.toObj(encRaw, null);
+    let rsaKey = enc && enc.data && enc.data.pubKey;
+    const rsaPre = (enc && enc.data && enc.data.pre) || '{RSA}';
+    if (!rsaKey) {
+        // 旧版表单页兜底（2026-10 前的隐藏域），仅在新接口无响应时尝试
+        rsaKey = (/id="j_rsaKey"[^>]*value="([^"]+)"/.exec(form.body || '') || [])[1];
+        if (!rsaKey) throw new Error(`登录页未返回 RSA 公钥(j_rsaKey/encryptConf 均为空): ${enc && enc.msg || '无响应'}`);
+    }
 
     // ④ appConf.do: lt / returnUrl / paramId / reqId
     const conf = await Request({
@@ -171,7 +185,7 @@ async function loginFlow(acc) {
     const d = conf.data || {};
     if (!d.lt || !d.returnUrl || !d.paramId || !d.reqId) throw new Error('登录表单参数不完整(lt/returnUrl/paramId/reqId)');
 
-    // ⑤ 提交登录（表单值按 py 逐字段搬运，布尔按 Python 的 "True" 形态下发）
+    // ⑤ 提交登录（字段对齐 2026-10 新版 login.html：布尔值用小写 true/false，附 dynamicCheck）
     const resp = await Request({
         url: 'https://open.e.189.cn/api/logbox/oauth2/loginSubmit.do',
         method: 'post',
@@ -179,14 +193,15 @@ async function loginFlow(acc) {
             apptype: 'wap',
             appKey: 'cloud',
             accountType: d.accountType || '01',
-            userName: rsaField(rsaKey, acc.username),
-            epd: rsaField(rsaKey, acc.password),
+            dynamicCheck: 'false',
+            userName: rsaField(rsaKey, acc.username, rsaPre),
+            epd: rsaField(rsaKey, acc.password, rsaPre),
             validateCode: '',
             captchaToken: '',
             version: 'v2.0',
             returnUrl: d.returnUrl,
-            isConfigurable: 'True',
-            isOauth2: String(d.isOauth2) === 'false' ? 'False' : 'True',
+            isConfigurable: 'true',
+            isOauth2: String(d.isOauth2) === 'false' ? 'false' : 'true',
             state: d.state || '',
             paramId: d.paramId,
             lt: d.lt,
@@ -270,7 +285,7 @@ async function getSpaceInfo(jar) {
 
 // ---------- 工具函数 ----------
 
-// 账号变量: 账号;密码，多账号以 # 或换行分隔
+// 账号变量: 账号;密码，多账号以 # 或换行分隔（密码本身可能含 &，不要按 & 拆）
 function parseAccounts(raw) {
     const list = [];
     String(raw || '').split(/[#\n]+/).forEach(group => {
@@ -288,14 +303,34 @@ function mask(username) {
     return s.length > 7 ? `${s.slice(0, 3)}****${s.slice(-4)}` : `${s.slice(0, 1)}****`;
 }
 
-// 账密加密: 登录页下发的 base64 公钥(SPKI/1024) → PKCS#1 v1.5 → base64 → 36 进制串
-function rsaField(pubB64, plain) {
+// 账密加密: encryptConf.do 下发的 base64 公钥(SPKI/1024) → PKCS#1 v1.5
+// 新版 login.html 的 JSEncrypt 输出的是 16 进制密文（不是 base64），提交值为 pre + hex；pre 当前为 {NRP}
+// 仅旧版 {RSA} 回退沿用当年逆向出的 base64→36 进制编码
+function rsaField(pubB64, plain, pre = '{RSA}') {
     const ct = Crypt('rsa-enc-pkcs1', pubB64, String(plain));
     if (!ct) throw new Error('RSA 加密失败(公钥解析或明文超长)');
-    return `{RSA}${b64tohex(ct)}`;
+    return `${pre}${pre === '{RSA}' ? b64tohex(ct) : b64ToHex(ct)}`;
 }
 
-// tyyp.py 的 base64→36 进制串算法逐行搬运(与 python 版逐字节比对通过)
+// base64 → 标准 16 进制串（对齐新版页面 JSEncrypt 的 T.prototype.encrypt 输出）
+function b64ToHex(a) {
+    const MAP = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+    const hex = n => (n < 16 ? '0' : '') + n.toString(16);
+    let out = '';
+    const s = String(a || '');
+    for (let i = 0; i < s.length; i += 4) {
+        const c0 = MAP.indexOf(s[i]), c1 = MAP.indexOf(s[i + 1]);
+        if (c0 < 0 || c1 < 0) break;
+        const c2 = s[i + 2] === '=' || s[i + 2] === undefined ? -1 : MAP.indexOf(s[i + 2]);
+        const c3 = s[i + 3] === '=' || s[i + 3] === undefined ? -1 : MAP.indexOf(s[i + 3]);
+        out += hex((c0 << 2) | (c1 >> 4));
+        if (c2 >= 0) out += hex(((c1 & 15) << 4) | (c2 >> 2));
+        if (c2 >= 0 && c3 >= 0) out += hex(((c2 & 3) << 6) | c3);
+    }
+    return out;
+}
+
+// 旧版 {RSA} 的 base64→36 进制串算法（tyyp.py 时代逐字节比对通过），仅作老登录页兜底
 const BI_RM = '0123456789abcdefghijklmnopqrstuvwxyz'.split('');
 const B64MAP = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 function b64tohex(a) {
