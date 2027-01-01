@@ -66,7 +66,7 @@ const CONFIG_KEYS = [
     'cmcc_sk_min', 'cmcc_task', 'cmcc_task_skip_days', 'cmcc_video',
     'cmcc_wed', 'cmcc_wed_sk', 'cmcc_wed_sk_at',
     'kuwo_device', 'kuwo_exchange', 'kuwo_notify', 'kuwo_ocr', 'kuwo_phone', 'kuwo_smid',
-    'migu_comment', 'migu_comment_text', 'migu_ip', 'migu_listen', 'migu_listen_seconds', 'migu_ringtone',
+    'migu_comment', 'migu_comment_text', 'migu_gfdd', 'migu_ip', 'migu_listen', 'migu_listen_seconds', 'migu_ringtone',
     'milk_tea_probe',
     'smzdm_comment', 'smzdm_comment_max', 'smzdm_crowd_keyword', 'smzdm_crowd_silver_5',
     'wps_sk_at', 'wps_sk_lead', 'wps_sk_maxwait',
