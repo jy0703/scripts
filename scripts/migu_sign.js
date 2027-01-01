@@ -129,7 +129,6 @@ const LOGIN_CHALLENGES = {
 
 // 接口白名单：只允许 py 已核验过的路径，签名/身份模式不符直接拒绝
 const PATHS = {};
-function allow(method, path, origin, native) { PATHS[method + ' ' + path] = { origin: origin, native: !!native }; }
 allow('GET', '/act-task/query-tasks', API_ORIGIN, false);
 allow('GET', BALANCE, API_ORIGIN, false);
 allow('GET', '/act-jbzx/music-bean-accumulate', API_ORIGIN, false);
@@ -162,531 +161,36 @@ allow('GET', GFDD_VIDEO_HOSTS, API_ORIGIN, true);
 allow('POST', PLAY_LOG_PATH, PLAY_LOG_ORIGIN, true);
 allow('POST', FK_UP_PATH, FK_TOKEN_ORIGIN, false);
 
-class MiguError extends Error { }
+// ---- 主函数 ----
 
-// ---- 编码/签名核心（逐行对齐 py：additive_encode / legacy_native_sign） ----
+async function main() {
+    $.is_debug = /^(true|1|yes|on)$/i.test(String(getEnv('migu_debug') || ''));
+    $.commentOn = /^(true|1|yes|on)$/i.test(String(getEnv('migu_comment') || ''));
+    $.ringtoneOn = /^(true|1|yes|on)$/i.test(String(getEnv('migu_ringtone') || ''));
+    $.listenOn = !/^(false|0|no|off)$/i.test(String(getEnv('migu_listen') || ''));
+    $.gfddOn = !/^(false|0|no|off)$/i.test(String(getEnv('migu_gfdd') || ''));
+    $.seconds = parseInt(getEnv('migu_listen_seconds') || '1800', 10);
+    $.commentList = parseCommentList(getEnv('migu_comment_text'));
+    if (!(($.seconds >= 1 && $.seconds <= 1800))) throw new MiguError('migu_listen_seconds 需在 1..1800');
 
-function strBytes(str) {
-    const out = [];
-    for (let i = 0; i < str.length; i++) {
-        const c = str.charCodeAt(i);
-        if (c < 0x80) out.push(c);
-        else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 0x3f));
-        else if (c >= 0xd800 && c <= 0xdbff && i + 1 < str.length) {
-            const c2 = str.charCodeAt(++i);
-            const cp = 0x10000 + ((c & 0x3ff) << 10) + (c2 & 0x3ff);
-            out.push(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3f), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
-        } else out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f));
-    }
-    return out;
-}
+    const accounts = loadAccounts();
+    if (!accounts.length) throw new MiguError('未找到 migu_data 变量，请填写 手机号@密码 ❌');
 
-function utf8Decode(bytes) {
-    let out = '';
-    for (let i = 0; i < bytes.length;) {
-        const b = bytes[i++];
-        if (b < 0x80) out += String.fromCharCode(b);
-        else if (b < 0xe0) out += String.fromCharCode(((b & 0x1f) << 6) | (bytes[i++] & 0x3f));
-        else if (b < 0xf0) out += String.fromCharCode(((b & 0x0f) << 12) | ((bytes[i++] & 0x3f) << 6) | (bytes[i++] & 0x3f));
-        else {
-            const cp = ((b & 0x07) << 18) | ((bytes[i++] & 0x3f) << 12) | ((bytes[i++] & 0x3f) << 6) | (bytes[i++] & 0x3f);
-            const v = cp - 0x10000;
-            out += String.fromCharCode(0xd800 + (v >> 10), 0xdc00 + (v & 0x3ff));
+    $.log('共 ' + accounts.length + ' 个账号；听歌' + ($.listenOn ? '开启' : '关闭') +
+        '，国风说唱' + ($.gfddOn ? '开启' : '关闭') +
+        '，评论' + ($.commentOn ? '开启' : '关闭') + '，彩铃设置' + ($.ringtoneOn ? '开启' : '关闭'));
+    for (let i = 0; i < accounts.length; i++) {
+        try {
+            const result = await runAccount(accounts[i], i + 1);
+            if (result.lines.length) $.Messages.push('🔹 ' + result.label + '\n' + result.lines.join('\n'));
+        } catch (e) {
+            $.log('账号 ' + maskPhone(accounts[i].phone) + ' 停止：' + e.message);
+            $.Subtitle.push('❌ ' + maskPhone(accounts[i].phone) + '：' + e.message);
         }
     }
-    return out;
-}
-
-function bytesToHex(bytes, upper) {
-    let s = '';
-    for (let i = 0; i < bytes.length; i++) s += ('0' + (bytes[i] & 255).toString(16)).slice(-2);
-    return upper ? s.toUpperCase() : s;
-}
-
-function hexToBytes(hex) {
-    const out = [];
-    for (let i = 0; i + 1 < hex.length; i += 2) out.push(parseInt(hex.substr(i, 2), 16));
-    return out;
-}
-
-function additiveEncode(plaintext) {
-    const data = strBytes(plaintext);
-    const key = strBytes(APP_CODEC_KEY);
-    const out = [];
-    for (let i = 0; i < data.length; i++) out.push((data[i] + key[i % key.length]) & 255);
-    return bytesToHex(out, true);
-}
-
-function additiveDecode(ciphertext) {
-    if (!/^(?:[0-9A-F]{2})+$/.test(ciphertext)) throw new MiguError('原生编码串格式异常');
-    const raw = hexToBytes(ciphertext);
-    const key = strBytes(APP_CODEC_KEY);
-    const out = [];
-    for (let i = 0; i < raw.length; i++) out.push((raw[i] - key[i % key.length]) & 255);
-    return utf8Decode(out);
-}
-
-const MG_K = [];
-for (let i = 0; i < 64; i++) MG_K.push(Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296) >>> 0);
-// py: (7,12,17,22)*4 + (5,9,14,20)*4 + (4,11,16,23)*4 + (6,10,15,21)*4（按 16 步分组重复）
-const MG_S = [];
-[[7, 12, 17, 22], [5, 9, 14, 20], [4, 11, 16, 23], [6, 10, 15, 21]].forEach(function (group) {
-    for (let r = 0; r < 4; r++) for (let k = 0; k < group.length; k++) MG_S.push(group[k]);
-});
-
-function mgCompress(state, block) {
-    const w = [];
-    for (let i = 0; i < 16; i++) w.push((block[i * 4] | (block[i * 4 + 1] << 8) | (block[i * 4 + 2] << 16) | (block[i * 4 + 3] << 24)) >>> 0);
-    let a = state[0], b = state[1], c = state[2], d = state[3];
-    for (let i = 0; i < 64; i++) {
-        let f, g;
-        if (i < 16) { f = (b & c) | ((~b) & d); g = i; }
-        else if (i < 32) { f = (d & b) | ((~d) & c); g = (5 * i + 1) % 16; }
-        else if (i < 48) { f = b ^ c ^ d; g = (3 * i + 5) % 16; }
-        else { f = c ^ (b | (~d)); g = (7 * i) % 16; }
-        const total = (a + f + MG_K[i] + w[g]) >>> 0;
-        const shift = MG_S[i];
-        const rotated = ((total << shift) | (total >>> (32 - shift))) >>> 0;
-        const na = d, nb = (b + rotated) >>> 0, nc = b, nd = c;
-        a = na; b = nb; c = nc; d = nd;
-    }
-    return [(state[0] + a) >>> 0, (state[1] + b) >>> 0, (state[2] + c) >>> 0, (state[3] + d) >>> 0];
-}
-
-// py legacy_native_sign：初始 B/D 互换、不写消息长度，尾部仅补 0x80 与零
-function mgSignBytes(data) {
-    const combined = data.concat(strBytes(APK_CERT_PREFIX));
-    let rolling = 0x7a;
-    const transformed = [];
-    for (let i = 0; i < combined.length; i++) {
-        rolling = (rolling + combined[i] * 2 + 1) & 255;
-        transformed.push(rolling);
-    }
-    let state = [0x67452301, 0x10325476, 0x98badcfe, 0xefcdab89];
-    const full = transformed.length - (transformed.length % 64);
-    for (let off = 0; off < full; off += 64) state = mgCompress(state, transformed.slice(off, off + 64));
-    const tail = transformed.slice(full);
-    if (tail.length) {
-        const block = tail.concat([0x80]);
-        while (block.length < 64) block.push(0);
-        state = mgCompress(state, block);
-    }
-    // struct.pack('<4I')：四个 uint32 小端拼接
-    let hex = '';
-    for (let i = 0; i < state.length; i++) {
-        for (let k = 0; k < 4; k++) hex += ('0' + ((state[i] >>> (k * 8)) & 255).toString(16)).slice(-2);
-    }
-    return hex.toUpperCase();
-}
-
-function v005Sign(target, ce, timestamp, body) {
-    if (!target || target.charAt(0) !== '/' || /[\r\n#]/.test(target) || target.indexOf('://') >= 0) throw new MiguError('签名目标异常');
-    if (!/^[0-9a-fA-F]+$/.test(ce) || ce.length % 2) throw new MiguError('ce 格式异常');
-    if (!/^\d{13}$/.test(timestamp)) throw new MiguError('时间戳格式异常');
-    const canonical = strBytes(target + ce + timestamp).concat(strBytes(body || ''));
-    return mgSignBytes(canonical);
-}
-
-// ---- HTTP / 工具 ----
-
-function hget(headers, name) {
-    if (!headers) return undefined;
-    const low = String(name).toLowerCase();
-    const keys = Object.keys(headers);
-    for (let i = 0; i < keys.length; i++) {
-        if (keys[i].toLowerCase() === low) return headers[keys[i]];
-    }
-    return undefined;
-}
-
-function statusOf(res) {
-    if (!res) return 0;
-    const v = res.statusCode !== undefined ? res.statusCode : res.status;
-    return parseInt(v, 10) || 0;
-}
-
-function bodyOf(res) {
-    if (!res) return '';
-    if (typeof res === 'string') return res;
-    if (typeof res.body === 'string') return res.body;
-    if (res.body === undefined || res.body === null) return '';
-    return String(res.body);
-}
-
-function httpCall(method, url, headers, body, timeout) {
-    return new Promise(function (resolve, reject) {
-        const opt = { url: url, headers: Object.assign({}, headers || {}), timeout: timeout || 30000, followRedirect: false };
-        if (method === 'POST') opt.body = body === undefined ? '' : body;
-        const fn = method === 'POST' ? $.http.post.bind($.http) : $.http.get.bind($.http);
-        fn(opt).then(resolve).catch(function (e) {
-            const msg = e && e.message ? e.message : (typeof e === 'string' ? e : 'unknown');
-            reject(new MiguError('网络请求失败：' + msg));
-        });
-    });
-}
-
-function parseJson(text, what) {
-    const obj = $.toObj(String(text || ''), null);
-    if (!obj || typeof obj !== 'object') throw new MiguError((what || '接口') + '返回不是 JSON');
-    return obj;
-}
-
-function encodeQuery(pairs) {
-    return pairs.map(function (p) {
-        return encodeURIComponent(p[0]) + '=' + encodeURIComponent(p[1] === undefined || p[1] === null ? '' : p[1]);
-    }).join('&');
-}
-
-function formEncode(obj) {
-    return Object.keys(obj).map(function (k) { return encodeURIComponent(k) + '=' + encodeURIComponent(obj[k]); }).join('&');
-}
-
-function parseCommentList(raw) {
-    const list = [];
-    String(raw || '').split(/[|\n\r]+/).forEach(function (t) {
-        t = t.trim();
-        if (t && list.indexOf(t) < 0) list.push(t);
-    });
-    return list.length ? list : [DEFAULT_COMMENT];
-}
-
-// 榜单返回里挑可评论的歌：只要带 songId 的条目，优先非 VIP 标记
-function parseRankSongs(contents) {
-    if (!Array.isArray(contents)) return [];
-    const free = [];
-    const all = [];
-    contents.forEach(function (x) {
-        if (!x || typeof x.songId !== 'string' || !/^\d{1,24}$/.test(x.songId)) return;
-        if (all.some(function (o) { return o.songId === x.songId; })) return;
-        const item = { songId: x.songId, name: typeof x.txt === 'string' ? x.txt : '' };
-        all.push(item);
-        if (!x.vip) free.push(item);
-    });
-    return free.length ? free : all;
-}
-
-async function fetchRankSongs(rankId) {
-    const url = API_ORIGIN + RANK_INFO + '?' + encodeQuery([['rankId', rankId || COMMENT_RANK_ID]]);
-    const res = await httpCall('GET', url, {
-        'Accept': 'application/json', 'Origin': WEB_ORIGIN, 'Referer': WEB_ORIGIN + '/', 'User-Agent': UA_WEB
-    }, undefined, 15000);
-    if (statusOf(res) !== 200) throw new MiguError('榜单未返回 200');
-    const obj = parseJson(bodyOf(res), '榜单');
-    if (String(obj.code) !== '000000' || !obj.data || !Array.isArray(obj.data.contents)) throw new MiguError('榜单结构变化');
-    const songs = parseRankSongs(obj.data.contents);
-    if (!songs.length) throw new MiguError('榜单没有可评论歌曲');
-    return songs;
-}
-
-// 按北京时间逐日轮换：同一天固定一首，第二天换列表里的下一首，循环使用
-function pickByDay(list, day) {
-    if (list.length === 1) return list[0];
-    const d = new Date(day + 'T00:00:00Z');
-    const doy = Math.floor((d.getTime() - Date.UTC(d.getUTCFullYear(), 0, 0)) / 86400000);
-    return list[doy % list.length];
-}
-
-function maskPhone(phone) {
-    const s = String(phone || '');
-    return s.length >= 8 ? s.slice(0, 3) + '****' + s.slice(-4) : s;
-}
-
-function secText(ms) {
-    return Math.round((ms || 0) / 1000) + ' 秒';
-}
-
-function claimText(list) {
-    if (!list || !list.length) return '';
-    let total = 0;
-    list.forEach(function (x) { if (x && typeof x.num === 'number') total += x.num; });
-    return ' 已领 ' + list.length + ' 档' + (total > 0 ? ' +' + total + ' AI豆' : '');
-}
-
-function todayBeijing() {
-    return new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
-}
-
-function sleep(ms) {
-    return $.wait(ms);
-}
-
-function uuid4() {
-    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (c) {
-        const r = Math.random() * 16 | 0;
-        const v = c === 'x' ? r : (r & 0x3 | 0x8);
-        return v.toString(16);
-    });
-}
-
-function randomHex(n) {
-    let s = '';
-    for (let i = 0; i < n; i++) s += (Math.random() * 16 | 0).toString(16);
-    return s;
-}
-
-function walkObjects(value, out) {
-    if (Array.isArray(value)) {
-        for (let i = 0; i < value.length; i++) walkObjects(value[i], out);
-    } else if (value && typeof value === 'object') {
-        out.push(value);
-        const keys = Object.keys(value);
-        for (let i = 0; i < keys.length; i++) walkObjects(value[keys[i]], out);
-    }
-    return out;
-}
-
-function debugLog(content, title) {
-    if (!$.is_debug) return;
-    const text = typeof content === 'string' ? content : JSON.stringify(content);
-    $.log('\n----- ' + (title || 'debug') + ' -----\n' + text + '\n----- ' + $.time('HH:mm:ss') + ' -----');
-}
-
-// ---- 账号与缓存 ----
-
-function loadAccounts() {
-    const raw = String(getEnv('migu_data') || '').trim();
-    if (!raw) return [];
-    let list = [];
-    if (raw.charAt(0) === '[') {
-        const arr = $.toObj(raw, null);
-        if (!Array.isArray(arr)) throw new MiguError('migu_data 不是有效 JSON 数组');
-        list = arr.map(function (x) { return { phone: String(x.phone || '').trim(), password: String(x.password || '') }; });
-    } else {
-        raw.split(/[\n\r&]+/).forEach(function (item) {
-            item = item.trim();
-            if (!item) return;
-            const at = item.indexOf('@');
-            if (at < 1) throw new MiguError('账号需写成 手机号@密码');
-            list.push({ phone: item.slice(0, at).trim(), password: item.slice(at + 1) });
-        });
-    }
-    const seen = {};
-    const out = [];
-    list.forEach(function (a) {
-        if (!/^1\d{10}$/.test(a.phone)) throw new MiguError('手机号格式不正确：' + maskPhone(a.phone));
-        if (!a.password || a.password.length > 128) throw new MiguError('账号 ' + maskPhone(a.phone) + ' 密码为空或过长');
-        if (/\x00-\x1f\x7f/.test(a.password)) throw new MiguError('账号 ' + maskPhone(a.phone) + ' 密码含控制字符');
-        if (seen[a.phone]) { $.log('账号 ' + maskPhone(a.phone) + ' 重复，已跳过'); return; }
-        seen[a.phone] = true;
-        out.push(a);
-    });
-    return out;
-}
-
-function accountKey(phone) {
-    return Crypt('sha256', phone).slice(0, 20);
-}
-
-function loadNativeCache(key) {
-    const raw = $.getdata('migu_native_' + key);
-    if (!raw) return null;
-    const obj = $.toObj(String(raw), null);
-    if (!obj || !obj.config) return null;
-    try {
-        return validateContext(obj.config);
-    } catch (e) {
-        $.log('原生配置缓存校验失败：' + e.message + '，将重新登录');
-        return null;
-    }
-}
-
-function saveNativeCache(key, ctx) {
-    const cacheKey = 'migu_native_' + key;
-    const text = JSON.stringify({ updateTime: Date.now(), config: { headers: ctx.headers, listen_params: ctx.listen_params } });
-    $.setdata(text, cacheKey);
-    pushDaidai({ boxjs: [[cacheKey, text]] });
-}
-
-function clearNativeCache(key) {
-    $.setdata('', 'migu_native_' + key);
-}
-
-function validateContext(obj) {
-    if (!obj || typeof obj !== 'object' || !obj.headers || typeof obj.headers !== 'object') throw new MiguError('原生配置结构不正确');
-    const headers = {};
-    Object.keys(obj.headers).forEach(function (k) {
-        const low = String(k).toLowerCase();
-        if (headers[low] !== undefined) throw new MiguError('原生配置存在大小写重复头部');
-        headers[low] = obj.headers[k];
-    });
-    Object.keys(headers).forEach(function (k) {
-        if (HEADER_ALLOW.indexOf(k) < 0) throw new MiguError('原生配置包含不应保存的头部');
-        const v = headers[k];
-        if (typeof v !== 'string' || /[\x00-\x1f\x7f]/.test(k + v)) throw new MiguError('原生配置头部含非法字符');
-    });
-    if (headers.ua !== 'Android_migu' || headers.version !== '8.9.5') throw new MiguError('仅支持安卓 8.9.5 原生配置');
-    if (!headers.ce) throw new MiguError('原生配置缺少 ce');
-    const account = parseQuery(additiveDecode(headers.ce));
-    if (!account.uid || !account.deviceId) throw new MiguError('ce 账号字段缺失');
-    const params = obj.listen_params;
-    if (!Array.isArray(params) || !params.length || params.length > 30) throw new MiguError('听歌参数结构不正确');
-    const allowed = ['albumId', 'contentId', 'lowerQualityContentId', 'netType', 'resourceType', 'songId', 'toneFlag'];
-    const map = {};
-    params.forEach(function (p) {
-        if (!Array.isArray(p) || p.length !== 2 || typeof p[0] !== 'string' || typeof p[1] !== 'string') throw new MiguError('听歌参数结构不正确');
-        if (allowed.indexOf(p[0]) < 0 || p[1].length > 500 || /[\x00-\x1f]/.test(p[1])) throw new MiguError('听歌参数结构不正确');
-        map[p[0]] = p[1];
-    });
-    if (map.toneFlag !== 'PQ' || !map.songId || !map.contentId || !map.resourceType) throw new MiguError('听歌参数校验失败');
-    return {
-        headers: headers,
-        listen_params: params.map(function (p) { return [p[0], p[1]]; }),
-        uid: String(account.uid),
-        deviceId: String(account.deviceId),
-        ce: headers.ce,
-        phone: account.msisdn || ''
-    };
-}
-
-function parseQuery(str) {
-    const out = {};
-    String(str || '').split('&').forEach(function (kv) {
-        if (!kv) return;
-        const i = kv.indexOf('=');
-        const k = i < 0 ? kv : kv.slice(0, i);
-        const v = i < 0 ? '' : kv.slice(i + 1);
-        try { out[decodeURIComponent(k)] = decodeURIComponent(v.replace(/\+/g, ' ')); } catch (e) { out[k] = v; }
-    });
-    return out;
 }
 
 // ---- 登录链路（passport → pacmtoken → 用户资料 → ce） ----
-
-function cookieJarAdd(jar, headers) {
-    let raw = hget(headers, 'set-cookie');
-    if (!raw) return;
-    const list = Array.isArray(raw) ? raw : [String(raw)];
-    list.forEach(function (chunk) {
-        String(chunk).split(/,(?=\s*[A-Za-z0-9_.\-]+=)/).forEach(function (one) {
-            const first = String(one).split(';')[0].trim();
-            const i = first.indexOf('=');
-            if (i <= 0) return;
-            const name = first.slice(0, i).trim();
-            const value = first.slice(i + 1).trim();
-            if (!name || /^(path|domain|expires|max-age|secure|httponly|samesite)$/i.test(name)) return;
-            jar[name] = value;
-        });
-    });
-}
-
-function cookieHeader(jar) {
-    const keys = Object.keys(jar);
-    if (!keys.length) return '';
-    return keys.map(function (k) { return k + '=' + jar[k]; }).join('; ');
-}
-
-function withCookies(headers, jar) {
-    const c = cookieHeader(jar);
-    if (c) headers.Cookie = c;
-    return headers;
-}
-
-function parseAttrs(tag) {
-    const attrs = {};
-    const re = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*("([^"]*)"|'([^']*)')/g;
-    let m;
-    while ((m = re.exec(tag))) attrs[m[1].toLowerCase()] = m[3] !== undefined ? m[3] : m[4];
-    return attrs;
-}
-
-function parsePasswordForm(html) {
-    const forms = html.match(/<form\b[^>]*class\s*=\s*"[^"]*\bJ_ValidPsdForm\b[^"]*"[^>]*>[\s\S]*?<\/form>/i);
-    if (!forms) throw new MiguError('官方密码登录页结构变化，停止');
-    const formTag = forms[0].slice(0, forms[0].indexOf('>') + 1);
-    const formAttrs = parseAttrs(formTag);
-    const action = formAttrs.action || '';
-    const keyUrl = formAttrs['cmcc-rsaajax'] || formAttrs['cmcc-rsaAjax'] || '';
-    if (!/\/authn$/.test(action) || !/\/password\/publickey$/.test(keyUrl)) throw new MiguError('官方表单目标变化，停止');
-    const hidden = {};
-    let callback = null;
-    const inputs = forms[0].match(/<input\b[^>]*>/gi) || [];
-    inputs.forEach(function (tag) {
-        const a = parseAttrs(tag);
-        if (a.id === 'callbackURL') callback = a.value;
-        if ((a['class'] || '').split(/\s+/).indexOf('j_imgdisplay') >= 0 && a.value && a.value !== '0') throw new MiguError('官方页面要求图形验证，请本人在官网完成');
-        if ((a.type || '').toLowerCase() !== 'hidden' || !a.name) return;
-        if (hidden[a.name] !== undefined) throw new MiguError('官方登录表单含重复隐藏参数，停止');
-        hidden[a.name] = a.value === undefined ? '' : a.value;
-    });
-    if (callback === null) {
-        // callbackURL 在表单外，py 的 HTMLParser 是整页扫描
-        const m = html.match(/<input\b[^>]*\bid\s*=\s*"callbackURL"[^>]*>/i);
-        if (m) callback = parseAttrs(m[0]).value;
-    }
-    if (callback !== 'PostToken') throw new MiguError('官方登录回跳参数变化，停止');
-    const allowedHidden = ['sourceID', 'appType', 'relayState', 'loginID', 'enpassword', 'fingerPrint', 'fingerPrintDetail'];
-    Object.keys(hidden).forEach(function (k) {
-        if (allowedHidden.indexOf(k) < 0) throw new MiguError('官方密码表单参数变化，停止');
-    });
-    if (hidden.sourceID !== '220029' || hidden.appType !== '0' || (hidden.relayState || '') !== '') throw new MiguError('官方密码表单参数变化，停止');
-    return { action: PASSPORT + '/authn', keyUrl: PASSPORT + '/password/publickey', hidden: hidden };
-}
-
-function derLen(n) {
-    if (n < 0x80) return [n];
-    const bytes = [];
-    let x = n;
-    while (x > 0) { bytes.unshift(x & 255); x = Math.floor(x / 256); }
-    return [0x80 | bytes.length].concat(bytes);
-}
-
-function derTlv(tag, content) {
-    return [tag].concat(derLen(content.length), content);
-}
-
-function derInt(hex) {
-    let b = hexToBytes(hex);
-    while (b.length > 1 && b[0] === 0) b = b.slice(1);
-    if (!b.length) b = [0];
-    if (b[0] & 0x80) b = [0].concat(b);
-    return derTlv(0x02, b);
-}
-
-function rsaPublicPem(modulusHex, exponentHex) {
-    const rsaPub = derTlv(0x30, derInt(modulusHex).concat(derInt(exponentHex)));
-    const algId = derTlv(0x30, [0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00]);
-    const bitStr = derTlv(0x03, [0x00].concat(rsaPub));
-    return Crypt('hex-to-base64', bytesToHex(derTlv(0x30, algId.concat(bitStr))));
-}
-
-function rsaEncryptField(value, key) {
-    const modulus = String(key.modulus || '');
-    const exponent = String(key.publicExponent || '');
-    if (!/^[0-9a-fA-F]{256,1024}$/.test(modulus) || !/^[0-9a-fA-F]{1,8}$/.test(exponent)) throw new MiguError('官方 RSA 公钥格式无法验证');
-    const pem = rsaPublicPem(modulus, exponent);
-    const cipher = Crypt('rsa-enc-pkcs1', pem, value);
-    if (!cipher) throw new MiguError('RSA 加密失败');
-    return Crypt('base64-to-hex', cipher);
-}
-
-async function resolveIp() {
-    const manual = String(getEnv('migu_ip') || '').trim();
-    if (manual) return manual;
-    if ($.isNode()) {
-        try {
-            const os = require('os');
-            const nets = os.networkInterfaces();
-            const names = Object.keys(nets);
-            for (let i = 0; i < names.length; i++) {
-                const list = nets[names[i]] || [];
-                for (let j = 0; j < list.length; j++) {
-                    const a = list[j];
-                    if (a && a.family !== 'IPv6' && !a.internal && /^\d+\.\d+\.\d+\.\d+$/.test(String(a.address))) return a.address;
-                }
-            }
-        } catch (e) { }
-    }
-    const probes = ['https://api.ipify.org', 'https://ip.3322.net'];
-    for (let i = 0; i < probes.length; i++) {
-        try {
-            const res = await httpCall('GET', probes[i], { 'User-Agent': UA_WEB }, undefined, 8000);
-            const m = String(bodyOf(res)).match(/\b\d{1,3}(?:\.\d{1,3}){3}\b/);
-            if (m) return m[0];
-        } catch (e) { }
-    }
-    $.log('未能取得出口 IP，ce 使用 127.0.0.1');
-    return '127.0.0.1';
-}
 
 async function webLogin(account) {
     const jar = {};
@@ -783,62 +287,6 @@ async function loginAndBuild(account) {
     const ctx = validateContext({ headers: headers, listen_params: LISTEN_PARAMS });
     if (ctx.phone && ctx.phone !== account.phone && ctx.phone.indexOf('*') < 0) throw new MiguError('ce 手机号与账号不一致');
     return ctx;
-}
-
-// ---- 日常状态记录（只做本地防重：评论/彩铃/结算） ----
-
-class Journal {
-    constructor(key) {
-        this.storeKey = 'migu_journal_' + key;
-        const obj = $.toObj(String($.getdata(this.storeKey) || ''), null);
-        const day = todayBeijing();
-        if (!obj || obj.day !== day || typeof obj.tasks !== 'object') {
-            this.data = { day: day, tasks: {}, settle: {} };
-        } else {
-            this.data = { day: day, tasks: obj.tasks || {}, settle: obj.settle || {}, picks: obj.picks || {} };
-        }
-    }
-    save() { $.setdata(JSON.stringify(this.data), this.storeKey); }
-    get(name) { return this.data.tasks[name] || null; }
-    set(name, value) { this.data.tasks[name] = value; this.save(); }
-    settled(name) { return this.data.settle[name] === this.data.day; }
-    // 同一天的随机选择固定下来，避免重复运行时换一条评论
-    pick(name, candidates) {
-        const picks = this.data.picks || {};
-        const old = picks[name];
-        const chosen = candidates.indexOf(old) >= 0 ? old : candidates[Math.floor(Math.random() * candidates.length)];
-        if (chosen !== old) {
-            picks[name] = chosen;
-            this.data.picks = picks;
-            this.save();
-        }
-        return chosen;
-    }
-    markSettled(name) { this.data.settle[name] = this.data.day; this.save(); }
-}
-
-function songTime(data) {
-    const v = data && data.songTime;
-    if (typeof v !== 'number' || v < 0) throw new MiguError('服务端 songTime 格式不正确');
-    return Math.floor(v);
-}
-
-function listenGoalReached(data) {
-    if (!data || !Array.isArray(data.tasks) || !data.tasks.length) return false;
-    return data.allCompleted === true && data.tasks.every(function (t) {
-        return t && typeof t.status === 'number' && (t.status === 1 || t.status === 2);
-    });
-}
-
-function listenTarget(data) {
-    if (!data || !Array.isArray(data.tasks) || !data.tasks.length) throw new MiguError('服务端听歌档位缺失');
-    let target = 0;
-    data.tasks.forEach(function (t) {
-        const v = t && t.needTime;
-        if (typeof v !== 'number' || !(v > 0) || v > 1800000) throw new MiguError('服务端听歌门槛结构变化');
-        if (v > target) target = v;
-    });
-    return target;
 }
 
 // ---- 客户端 ----
@@ -1643,76 +1091,6 @@ class MiguClient {
     }
 }
 
-// ---- 音频下载与 MP3 时长（耗时校验，不虚报） ----
-
-function respBytes(res) {
-    if (res && res.rawBody && typeof res.rawBody.length === 'number') return Array.prototype.slice.call(res.rawBody);
-    if (res && res.bodyBytes && typeof res.bodyBytes.length === 'number') return Array.prototype.slice.call(res.bodyBytes);
-    const body = typeof res === 'string' ? res : (res && res.body);
-    if (typeof body !== 'string') return null;
-    const out = [];
-    for (let i = 0; i < body.length; i++) {
-        const c = body.charCodeAt(i);
-        if (c === 0xfffd || c > 255) return null;
-        out.push(c);
-    }
-    return out;
-}
-
-async function downloadAudio(url) {
-    const res = await httpCall('GET', url, { 'Accept': 'audio/mpeg', 'Accept-Encoding': 'identity' }, undefined, 60000);
-    if (statusOf(res) !== 200) throw new MiguError('音频下载未返回完整 200');
-    const length = hget(res.headers, 'content-length');
-    if (length !== undefined && length !== null && !/^\d+$/.test(String(length))) throw new MiguError('音频长度无效');
-    if (length !== undefined && length !== null && parseInt(length, 10) > MAX_MEDIA_BYTES) throw new MiguError('音频超过大小上限');
-    const bytes = respBytes(res);
-    if (!bytes) throw new MiguError('当前环境拿不到音频原始字节，无法核验时长（用 Node / Quantumult X 运行）');
-    if (bytes.length < 1024 || bytes.length > MAX_MEDIA_BYTES) throw new MiguError('音频为空、截断或超限');
-    if (length !== undefined && length !== null && bytes.length !== parseInt(length, 10)) throw new MiguError('音频下载长度不一致');
-    return bytes;
-}
-
-function mp3Duration(bytes) {
-    let i = 0;
-    if (bytes.length > 10 && bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) {
-        const size = ((bytes[6] & 0x7f) << 21) | ((bytes[7] & 0x7f) << 14) | ((bytes[8] & 0x7f) << 7) | (bytes[9] & 0x7f);
-        i = 10 + size;
-    }
-    const brV1 = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320];
-    const brV2 = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160];
-    let samples = 0, rate = 0, frames = 0, junk = 0;
-    while (i + 4 <= bytes.length) {
-        if (bytes[i] !== 0xff || (bytes[i + 1] & 0xe0) !== 0xe0) {
-            i++;
-            junk++;
-            if (junk > 4096 && !frames) break;
-            continue;
-        }
-        const b1 = bytes[i + 1], b2 = bytes[i + 2];
-        const ver = (b1 >> 3) & 3;
-        const layer = (b1 >> 1) & 3;
-        const brIdx = (b2 >> 4) & 15;
-        const srIdx = (b2 >> 2) & 3;
-        const pad = (b2 >> 1) & 1;
-        if (ver === 1 || layer !== 1 || brIdx === 0 || brIdx === 15 || srIdx === 3) { i++; junk++; continue; }
-        const rates = ver === 3 ? [44100, 48000, 32000] : (ver === 2 ? [22050, 24000, 16000] : [11025, 12000, 8000]);
-        const sampleRate = rates[srIdx];
-        const bitrate = (ver === 3 ? brV1 : brV2)[brIdx];
-        const spf = ver === 3 ? 1152 : 576;
-        const frameLen = Math.floor((ver === 3 ? 144 : 72) * bitrate * 1000 / sampleRate) + pad;
-        if (frameLen < 24 || i + frameLen > bytes.length) break;
-        samples += spf;
-        rate = sampleRate;
-        frames++;
-        junk = 0;
-        i += frameLen;
-    }
-    if (!frames || !rate) throw new MiguError('下载内容不是可识别的有效 MP3');
-    const seconds = samples / rate;
-    if (!(seconds >= 1 && seconds <= 1800)) throw new MiguError('MP3 时长不在 1..1800 秒');
-    return { seconds: seconds, frames: frames, rate: rate };
-}
-
 // ---- 账号执行 ----
 
 async function openClient(account, key) {
@@ -1838,6 +1216,662 @@ async function runAccount(account, index) {
     return { label: label, lines: lines };
 }
 
+// ---------- 工具函数 ----------
+
+class MiguError extends Error { }
+
+function allow(method, path, origin, native) { PATHS[method + ' ' + path] = { origin: origin, native: !!native }; }
+
+// ---- 编码/签名核心（逐行对齐 py：additive_encode / legacy_native_sign） ----
+
+function strBytes(str) {
+    const out = [];
+    for (let i = 0; i < str.length; i++) {
+        const c = str.charCodeAt(i);
+        if (c < 0x80) out.push(c);
+        else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 0x3f));
+        else if (c >= 0xd800 && c <= 0xdbff && i + 1 < str.length) {
+            const c2 = str.charCodeAt(++i);
+            const cp = 0x10000 + ((c & 0x3ff) << 10) + (c2 & 0x3ff);
+            out.push(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3f), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+        } else out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f));
+    }
+    return out;
+}
+
+function utf8Decode(bytes) {
+    let out = '';
+    for (let i = 0; i < bytes.length;) {
+        const b = bytes[i++];
+        if (b < 0x80) out += String.fromCharCode(b);
+        else if (b < 0xe0) out += String.fromCharCode(((b & 0x1f) << 6) | (bytes[i++] & 0x3f));
+        else if (b < 0xf0) out += String.fromCharCode(((b & 0x0f) << 12) | ((bytes[i++] & 0x3f) << 6) | (bytes[i++] & 0x3f));
+        else {
+            const cp = ((b & 0x07) << 18) | ((bytes[i++] & 0x3f) << 12) | ((bytes[i++] & 0x3f) << 6) | (bytes[i++] & 0x3f);
+            const v = cp - 0x10000;
+            out += String.fromCharCode(0xd800 + (v >> 10), 0xdc00 + (v & 0x3ff));
+        }
+    }
+    return out;
+}
+
+function bytesToHex(bytes, upper) {
+    let s = '';
+    for (let i = 0; i < bytes.length; i++) s += ('0' + (bytes[i] & 255).toString(16)).slice(-2);
+    return upper ? s.toUpperCase() : s;
+}
+
+function hexToBytes(hex) {
+    const out = [];
+    for (let i = 0; i + 1 < hex.length; i += 2) out.push(parseInt(hex.substr(i, 2), 16));
+    return out;
+}
+
+function additiveEncode(plaintext) {
+    const data = strBytes(plaintext);
+    const key = strBytes(APP_CODEC_KEY);
+    const out = [];
+    for (let i = 0; i < data.length; i++) out.push((data[i] + key[i % key.length]) & 255);
+    return bytesToHex(out, true);
+}
+
+function additiveDecode(ciphertext) {
+    if (!/^(?:[0-9A-F]{2})+$/.test(ciphertext)) throw new MiguError('原生编码串格式异常');
+    const raw = hexToBytes(ciphertext);
+    const key = strBytes(APP_CODEC_KEY);
+    const out = [];
+    for (let i = 0; i < raw.length; i++) out.push((raw[i] - key[i % key.length]) & 255);
+    return utf8Decode(out);
+}
+
+const MG_K = [];
+for (let i = 0; i < 64; i++) MG_K.push(Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296) >>> 0);
+// py: (7,12,17,22)*4 + (5,9,14,20)*4 + (4,11,16,23)*4 + (6,10,15,21)*4（按 16 步分组重复）
+const MG_S = [];
+[[7, 12, 17, 22], [5, 9, 14, 20], [4, 11, 16, 23], [6, 10, 15, 21]].forEach(function (group) {
+    for (let r = 0; r < 4; r++) for (let k = 0; k < group.length; k++) MG_S.push(group[k]);
+});
+
+function mgCompress(state, block) {
+    const w = [];
+    for (let i = 0; i < 16; i++) w.push((block[i * 4] | (block[i * 4 + 1] << 8) | (block[i * 4 + 2] << 16) | (block[i * 4 + 3] << 24)) >>> 0);
+    let a = state[0], b = state[1], c = state[2], d = state[3];
+    for (let i = 0; i < 64; i++) {
+        let f, g;
+        if (i < 16) { f = (b & c) | ((~b) & d); g = i; }
+        else if (i < 32) { f = (d & b) | ((~d) & c); g = (5 * i + 1) % 16; }
+        else if (i < 48) { f = b ^ c ^ d; g = (3 * i + 5) % 16; }
+        else { f = c ^ (b | (~d)); g = (7 * i) % 16; }
+        const total = (a + f + MG_K[i] + w[g]) >>> 0;
+        const shift = MG_S[i];
+        const rotated = ((total << shift) | (total >>> (32 - shift))) >>> 0;
+        const na = d, nb = (b + rotated) >>> 0, nc = b, nd = c;
+        a = na; b = nb; c = nc; d = nd;
+    }
+    return [(state[0] + a) >>> 0, (state[1] + b) >>> 0, (state[2] + c) >>> 0, (state[3] + d) >>> 0];
+}
+
+// py legacy_native_sign：初始 B/D 互换、不写消息长度，尾部仅补 0x80 与零
+function mgSignBytes(data) {
+    const combined = data.concat(strBytes(APK_CERT_PREFIX));
+    let rolling = 0x7a;
+    const transformed = [];
+    for (let i = 0; i < combined.length; i++) {
+        rolling = (rolling + combined[i] * 2 + 1) & 255;
+        transformed.push(rolling);
+    }
+    let state = [0x67452301, 0x10325476, 0x98badcfe, 0xefcdab89];
+    const full = transformed.length - (transformed.length % 64);
+    for (let off = 0; off < full; off += 64) state = mgCompress(state, transformed.slice(off, off + 64));
+    const tail = transformed.slice(full);
+    if (tail.length) {
+        const block = tail.concat([0x80]);
+        while (block.length < 64) block.push(0);
+        state = mgCompress(state, block);
+    }
+    // struct.pack('<4I')：四个 uint32 小端拼接
+    let hex = '';
+    for (let i = 0; i < state.length; i++) {
+        for (let k = 0; k < 4; k++) hex += ('0' + ((state[i] >>> (k * 8)) & 255).toString(16)).slice(-2);
+    }
+    return hex.toUpperCase();
+}
+
+function v005Sign(target, ce, timestamp, body) {
+    if (!target || target.charAt(0) !== '/' || /[\r\n#]/.test(target) || target.indexOf('://') >= 0) throw new MiguError('签名目标异常');
+    if (!/^[0-9a-fA-F]+$/.test(ce) || ce.length % 2) throw new MiguError('ce 格式异常');
+    if (!/^\d{13}$/.test(timestamp)) throw new MiguError('时间戳格式异常');
+    const canonical = strBytes(target + ce + timestamp).concat(strBytes(body || ''));
+    return mgSignBytes(canonical);
+}
+
+// ---- HTTP / 工具 ----
+
+function hget(headers, name) {
+    if (!headers) return undefined;
+    const low = String(name).toLowerCase();
+    const keys = Object.keys(headers);
+    for (let i = 0; i < keys.length; i++) {
+        if (keys[i].toLowerCase() === low) return headers[keys[i]];
+    }
+    return undefined;
+}
+
+function statusOf(res) {
+    if (!res) return 0;
+    const v = res.statusCode !== undefined ? res.statusCode : res.status;
+    return parseInt(v, 10) || 0;
+}
+
+function bodyOf(res) {
+    if (!res) return '';
+    if (typeof res === 'string') return res;
+    if (typeof res.body === 'string') return res.body;
+    if (res.body === undefined || res.body === null) return '';
+    return String(res.body);
+}
+
+function httpCall(method, url, headers, body, timeout) {
+    return new Promise(function (resolve, reject) {
+        const opt = { url: url, headers: Object.assign({}, headers || {}), timeout: timeout || 30000, followRedirect: false };
+        if (method === 'POST') opt.body = body === undefined ? '' : body;
+        const fn = method === 'POST' ? $.http.post.bind($.http) : $.http.get.bind($.http);
+        fn(opt).then(resolve).catch(function (e) {
+            const msg = e && e.message ? e.message : (typeof e === 'string' ? e : 'unknown');
+            reject(new MiguError('网络请求失败：' + msg));
+        });
+    });
+}
+
+function parseJson(text, what) {
+    const obj = $.toObj(String(text || ''), null);
+    if (!obj || typeof obj !== 'object') throw new MiguError((what || '接口') + '返回不是 JSON');
+    return obj;
+}
+
+function encodeQuery(pairs) {
+    return pairs.map(function (p) {
+        return encodeURIComponent(p[0]) + '=' + encodeURIComponent(p[1] === undefined || p[1] === null ? '' : p[1]);
+    }).join('&');
+}
+
+function formEncode(obj) {
+    return Object.keys(obj).map(function (k) { return encodeURIComponent(k) + '=' + encodeURIComponent(obj[k]); }).join('&');
+}
+
+function parseCommentList(raw) {
+    const list = [];
+    String(raw || '').split(/[|\n\r]+/).forEach(function (t) {
+        t = t.trim();
+        if (t && list.indexOf(t) < 0) list.push(t);
+    });
+    return list.length ? list : [DEFAULT_COMMENT];
+}
+
+// 榜单返回里挑可评论的歌：只要带 songId 的条目，优先非 VIP 标记
+function parseRankSongs(contents) {
+    if (!Array.isArray(contents)) return [];
+    const free = [];
+    const all = [];
+    contents.forEach(function (x) {
+        if (!x || typeof x.songId !== 'string' || !/^\d{1,24}$/.test(x.songId)) return;
+        if (all.some(function (o) { return o.songId === x.songId; })) return;
+        const item = { songId: x.songId, name: typeof x.txt === 'string' ? x.txt : '' };
+        all.push(item);
+        if (!x.vip) free.push(item);
+    });
+    return free.length ? free : all;
+}
+
+async function fetchRankSongs(rankId) {
+    const url = API_ORIGIN + RANK_INFO + '?' + encodeQuery([['rankId', rankId || COMMENT_RANK_ID]]);
+    const res = await httpCall('GET', url, {
+        'Accept': 'application/json', 'Origin': WEB_ORIGIN, 'Referer': WEB_ORIGIN + '/', 'User-Agent': UA_WEB
+    }, undefined, 15000);
+    if (statusOf(res) !== 200) throw new MiguError('榜单未返回 200');
+    const obj = parseJson(bodyOf(res), '榜单');
+    if (String(obj.code) !== '000000' || !obj.data || !Array.isArray(obj.data.contents)) throw new MiguError('榜单结构变化');
+    const songs = parseRankSongs(obj.data.contents);
+    if (!songs.length) throw new MiguError('榜单没有可评论歌曲');
+    return songs;
+}
+
+// 按北京时间逐日轮换：同一天固定一首，第二天换列表里的下一首，循环使用
+function pickByDay(list, day) {
+    if (list.length === 1) return list[0];
+    const d = new Date(day + 'T00:00:00Z');
+    const doy = Math.floor((d.getTime() - Date.UTC(d.getUTCFullYear(), 0, 0)) / 86400000);
+    return list[doy % list.length];
+}
+
+function maskPhone(phone) {
+    const s = String(phone || '');
+    return s.length >= 8 ? s.slice(0, 3) + '****' + s.slice(-4) : s;
+}
+
+function secText(ms) {
+    return Math.round((ms || 0) / 1000) + ' 秒';
+}
+
+function claimText(list) {
+    if (!list || !list.length) return '';
+    let total = 0;
+    list.forEach(function (x) { if (x && typeof x.num === 'number') total += x.num; });
+    return ' 已领 ' + list.length + ' 档' + (total > 0 ? ' +' + total + ' AI豆' : '');
+}
+
+function todayBeijing() {
+    return new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
+function sleep(ms) {
+    return $.wait(ms);
+}
+
+function uuid4() {
+    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (c) {
+        const r = Math.random() * 16 | 0;
+        const v = c === 'x' ? r : (r & 0x3 | 0x8);
+        return v.toString(16);
+    });
+}
+
+function randomHex(n) {
+    let s = '';
+    for (let i = 0; i < n; i++) s += (Math.random() * 16 | 0).toString(16);
+    return s;
+}
+
+function walkObjects(value, out) {
+    if (Array.isArray(value)) {
+        for (let i = 0; i < value.length; i++) walkObjects(value[i], out);
+    } else if (value && typeof value === 'object') {
+        out.push(value);
+        const keys = Object.keys(value);
+        for (let i = 0; i < keys.length; i++) walkObjects(value[keys[i]], out);
+    }
+    return out;
+}
+
+function debugLog(content, title) {
+    if (!$.is_debug) return;
+    const text = typeof content === 'string' ? content : JSON.stringify(content);
+    $.log('\n----- ' + (title || 'debug') + ' -----\n' + text + '\n----- ' + $.time('HH:mm:ss') + ' -----');
+}
+
+// ---- 账号与缓存 ----
+
+function loadAccounts() {
+    const raw = String(getEnv('migu_data') || '').trim();
+    if (!raw) return [];
+    let list = [];
+    if (raw.charAt(0) === '[') {
+        const arr = $.toObj(raw, null);
+        if (!Array.isArray(arr)) throw new MiguError('migu_data 不是有效 JSON 数组');
+        list = arr.map(function (x) { return { phone: String(x.phone || '').trim(), password: String(x.password || '') }; });
+    } else {
+        raw.split(/[\n\r&]+/).forEach(function (item) {
+            item = item.trim();
+            if (!item) return;
+            const at = item.indexOf('@');
+            if (at < 1) throw new MiguError('账号需写成 手机号@密码');
+            list.push({ phone: item.slice(0, at).trim(), password: item.slice(at + 1) });
+        });
+    }
+    const seen = {};
+    const out = [];
+    list.forEach(function (a) {
+        if (!/^1\d{10}$/.test(a.phone)) throw new MiguError('手机号格式不正确：' + maskPhone(a.phone));
+        if (!a.password || a.password.length > 128) throw new MiguError('账号 ' + maskPhone(a.phone) + ' 密码为空或过长');
+        if (/\x00-\x1f\x7f/.test(a.password)) throw new MiguError('账号 ' + maskPhone(a.phone) + ' 密码含控制字符');
+        if (seen[a.phone]) { $.log('账号 ' + maskPhone(a.phone) + ' 重复，已跳过'); return; }
+        seen[a.phone] = true;
+        out.push(a);
+    });
+    return out;
+}
+
+function accountKey(phone) {
+    return Crypt('sha256', phone).slice(0, 20);
+}
+
+function loadNativeCache(key) {
+    const raw = $.getdata('migu_native_' + key);
+    if (!raw) return null;
+    const obj = $.toObj(String(raw), null);
+    if (!obj || !obj.config) return null;
+    try {
+        return validateContext(obj.config);
+    } catch (e) {
+        $.log('原生配置缓存校验失败：' + e.message + '，将重新登录');
+        return null;
+    }
+}
+
+function saveNativeCache(key, ctx) {
+    const cacheKey = 'migu_native_' + key;
+    const text = JSON.stringify({ updateTime: Date.now(), config: { headers: ctx.headers, listen_params: ctx.listen_params } });
+    $.setdata(text, cacheKey);
+    pushDaidai({ boxjs: [[cacheKey, text]] });
+}
+
+function clearNativeCache(key) {
+    $.setdata('', 'migu_native_' + key);
+}
+
+function validateContext(obj) {
+    if (!obj || typeof obj !== 'object' || !obj.headers || typeof obj.headers !== 'object') throw new MiguError('原生配置结构不正确');
+    const headers = {};
+    Object.keys(obj.headers).forEach(function (k) {
+        const low = String(k).toLowerCase();
+        if (headers[low] !== undefined) throw new MiguError('原生配置存在大小写重复头部');
+        headers[low] = obj.headers[k];
+    });
+    Object.keys(headers).forEach(function (k) {
+        if (HEADER_ALLOW.indexOf(k) < 0) throw new MiguError('原生配置包含不应保存的头部');
+        const v = headers[k];
+        if (typeof v !== 'string' || /[\x00-\x1f\x7f]/.test(k + v)) throw new MiguError('原生配置头部含非法字符');
+    });
+    if (headers.ua !== 'Android_migu' || headers.version !== '8.9.5') throw new MiguError('仅支持安卓 8.9.5 原生配置');
+    if (!headers.ce) throw new MiguError('原生配置缺少 ce');
+    const account = parseQuery(additiveDecode(headers.ce));
+    if (!account.uid || !account.deviceId) throw new MiguError('ce 账号字段缺失');
+    const params = obj.listen_params;
+    if (!Array.isArray(params) || !params.length || params.length > 30) throw new MiguError('听歌参数结构不正确');
+    const allowed = ['albumId', 'contentId', 'lowerQualityContentId', 'netType', 'resourceType', 'songId', 'toneFlag'];
+    const map = {};
+    params.forEach(function (p) {
+        if (!Array.isArray(p) || p.length !== 2 || typeof p[0] !== 'string' || typeof p[1] !== 'string') throw new MiguError('听歌参数结构不正确');
+        if (allowed.indexOf(p[0]) < 0 || p[1].length > 500 || /[\x00-\x1f]/.test(p[1])) throw new MiguError('听歌参数结构不正确');
+        map[p[0]] = p[1];
+    });
+    if (map.toneFlag !== 'PQ' || !map.songId || !map.contentId || !map.resourceType) throw new MiguError('听歌参数校验失败');
+    return {
+        headers: headers,
+        listen_params: params.map(function (p) { return [p[0], p[1]]; }),
+        uid: String(account.uid),
+        deviceId: String(account.deviceId),
+        ce: headers.ce,
+        phone: account.msisdn || ''
+    };
+}
+
+function parseQuery(str) {
+    const out = {};
+    String(str || '').split('&').forEach(function (kv) {
+        if (!kv) return;
+        const i = kv.indexOf('=');
+        const k = i < 0 ? kv : kv.slice(0, i);
+        const v = i < 0 ? '' : kv.slice(i + 1);
+        try { out[decodeURIComponent(k)] = decodeURIComponent(v.replace(/\+/g, ' ')); } catch (e) { out[k] = v; }
+    });
+    return out;
+}
+
+// ---- 登录辅助（Cookie / 表单 / RSA） ----
+
+function cookieJarAdd(jar, headers) {
+    let raw = hget(headers, 'set-cookie');
+    if (!raw) return;
+    const list = Array.isArray(raw) ? raw : [String(raw)];
+    list.forEach(function (chunk) {
+        String(chunk).split(/,(?=\s*[A-Za-z0-9_.\-]+=)/).forEach(function (one) {
+            const first = String(one).split(';')[0].trim();
+            const i = first.indexOf('=');
+            if (i <= 0) return;
+            const name = first.slice(0, i).trim();
+            const value = first.slice(i + 1).trim();
+            if (!name || /^(path|domain|expires|max-age|secure|httponly|samesite)$/i.test(name)) return;
+            jar[name] = value;
+        });
+    });
+}
+
+function cookieHeader(jar) {
+    const keys = Object.keys(jar);
+    if (!keys.length) return '';
+    return keys.map(function (k) { return k + '=' + jar[k]; }).join('; ');
+}
+
+function withCookies(headers, jar) {
+    const c = cookieHeader(jar);
+    if (c) headers.Cookie = c;
+    return headers;
+}
+
+function parseAttrs(tag) {
+    const attrs = {};
+    const re = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*("([^"]*)"|'([^']*)')/g;
+    let m;
+    while ((m = re.exec(tag))) attrs[m[1].toLowerCase()] = m[3] !== undefined ? m[3] : m[4];
+    return attrs;
+}
+
+function parsePasswordForm(html) {
+    const forms = html.match(/<form\b[^>]*class\s*=\s*"[^"]*\bJ_ValidPsdForm\b[^"]*"[^>]*>[\s\S]*?<\/form>/i);
+    if (!forms) throw new MiguError('官方密码登录页结构变化，停止');
+    const formTag = forms[0].slice(0, forms[0].indexOf('>') + 1);
+    const formAttrs = parseAttrs(formTag);
+    const action = formAttrs.action || '';
+    const keyUrl = formAttrs['cmcc-rsaajax'] || formAttrs['cmcc-rsaAjax'] || '';
+    if (!/\/authn$/.test(action) || !/\/password\/publickey$/.test(keyUrl)) throw new MiguError('官方表单目标变化，停止');
+    const hidden = {};
+    let callback = null;
+    const inputs = forms[0].match(/<input\b[^>]*>/gi) || [];
+    inputs.forEach(function (tag) {
+        const a = parseAttrs(tag);
+        if (a.id === 'callbackURL') callback = a.value;
+        if ((a['class'] || '').split(/\s+/).indexOf('j_imgdisplay') >= 0 && a.value && a.value !== '0') throw new MiguError('官方页面要求图形验证，请本人在官网完成');
+        if ((a.type || '').toLowerCase() !== 'hidden' || !a.name) return;
+        if (hidden[a.name] !== undefined) throw new MiguError('官方登录表单含重复隐藏参数，停止');
+        hidden[a.name] = a.value === undefined ? '' : a.value;
+    });
+    if (callback === null) {
+        // callbackURL 在表单外，py 的 HTMLParser 是整页扫描
+        const m = html.match(/<input\b[^>]*\bid\s*=\s*"callbackURL"[^>]*>/i);
+        if (m) callback = parseAttrs(m[0]).value;
+    }
+    if (callback !== 'PostToken') throw new MiguError('官方登录回跳参数变化，停止');
+    const allowedHidden = ['sourceID', 'appType', 'relayState', 'loginID', 'enpassword', 'fingerPrint', 'fingerPrintDetail'];
+    Object.keys(hidden).forEach(function (k) {
+        if (allowedHidden.indexOf(k) < 0) throw new MiguError('官方密码表单参数变化，停止');
+    });
+    if (hidden.sourceID !== '220029' || hidden.appType !== '0' || (hidden.relayState || '') !== '') throw new MiguError('官方密码表单参数变化，停止');
+    return { action: PASSPORT + '/authn', keyUrl: PASSPORT + '/password/publickey', hidden: hidden };
+}
+
+function derLen(n) {
+    if (n < 0x80) return [n];
+    const bytes = [];
+    let x = n;
+    while (x > 0) { bytes.unshift(x & 255); x = Math.floor(x / 256); }
+    return [0x80 | bytes.length].concat(bytes);
+}
+
+function derTlv(tag, content) {
+    return [tag].concat(derLen(content.length), content);
+}
+
+function derInt(hex) {
+    let b = hexToBytes(hex);
+    while (b.length > 1 && b[0] === 0) b = b.slice(1);
+    if (!b.length) b = [0];
+    if (b[0] & 0x80) b = [0].concat(b);
+    return derTlv(0x02, b);
+}
+
+function rsaPublicPem(modulusHex, exponentHex) {
+    const rsaPub = derTlv(0x30, derInt(modulusHex).concat(derInt(exponentHex)));
+    const algId = derTlv(0x30, [0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00]);
+    const bitStr = derTlv(0x03, [0x00].concat(rsaPub));
+    return Crypt('hex-to-base64', bytesToHex(derTlv(0x30, algId.concat(bitStr))));
+}
+
+function rsaEncryptField(value, key) {
+    const modulus = String(key.modulus || '');
+    const exponent = String(key.publicExponent || '');
+    if (!/^[0-9a-fA-F]{256,1024}$/.test(modulus) || !/^[0-9a-fA-F]{1,8}$/.test(exponent)) throw new MiguError('官方 RSA 公钥格式无法验证');
+    const pem = rsaPublicPem(modulus, exponent);
+    const cipher = Crypt('rsa-enc-pkcs1', pem, value);
+    if (!cipher) throw new MiguError('RSA 加密失败');
+    return Crypt('base64-to-hex', cipher);
+}
+
+async function resolveIp() {
+    const manual = String(getEnv('migu_ip') || '').trim();
+    if (manual) return manual;
+    if ($.isNode()) {
+        try {
+            const os = require('os');
+            const nets = os.networkInterfaces();
+            const names = Object.keys(nets);
+            for (let i = 0; i < names.length; i++) {
+                const list = nets[names[i]] || [];
+                for (let j = 0; j < list.length; j++) {
+                    const a = list[j];
+                    if (a && a.family !== 'IPv6' && !a.internal && /^\d+\.\d+\.\d+\.\d+$/.test(String(a.address))) return a.address;
+                }
+            }
+        } catch (e) { }
+    }
+    const probes = ['https://api.ipify.org', 'https://ip.3322.net'];
+    for (let i = 0; i < probes.length; i++) {
+        try {
+            const res = await httpCall('GET', probes[i], { 'User-Agent': UA_WEB }, undefined, 8000);
+            const m = String(bodyOf(res)).match(/\b\d{1,3}(?:\.\d{1,3}){3}\b/);
+            if (m) return m[0];
+        } catch (e) { }
+    }
+    $.log('未能取得出口 IP，ce 使用 127.0.0.1');
+    return '127.0.0.1';
+}
+
+// ---- 日常状态记录（只做本地防重：评论/彩铃/结算） ----
+
+class Journal {
+    constructor(key) {
+        this.storeKey = 'migu_journal_' + key;
+        const obj = $.toObj(String($.getdata(this.storeKey) || ''), null);
+        const day = todayBeijing();
+        if (!obj || obj.day !== day || typeof obj.tasks !== 'object') {
+            this.data = { day: day, tasks: {}, settle: {} };
+        } else {
+            this.data = { day: day, tasks: obj.tasks || {}, settle: obj.settle || {}, picks: obj.picks || {} };
+        }
+    }
+    save() { $.setdata(JSON.stringify(this.data), this.storeKey); }
+    get(name) { return this.data.tasks[name] || null; }
+    set(name, value) { this.data.tasks[name] = value; this.save(); }
+    settled(name) { return this.data.settle[name] === this.data.day; }
+    // 同一天的随机选择固定下来，避免重复运行时换一条评论
+    pick(name, candidates) {
+        const picks = this.data.picks || {};
+        const old = picks[name];
+        const chosen = candidates.indexOf(old) >= 0 ? old : candidates[Math.floor(Math.random() * candidates.length)];
+        if (chosen !== old) {
+            picks[name] = chosen;
+            this.data.picks = picks;
+            this.save();
+        }
+        return chosen;
+    }
+    markSettled(name) { this.data.settle[name] = this.data.day; this.save(); }
+}
+
+function songTime(data) {
+    const v = data && data.songTime;
+    if (typeof v !== 'number' || v < 0) throw new MiguError('服务端 songTime 格式不正确');
+    return Math.floor(v);
+}
+
+function listenGoalReached(data) {
+    if (!data || !Array.isArray(data.tasks) || !data.tasks.length) return false;
+    return data.allCompleted === true && data.tasks.every(function (t) {
+        return t && typeof t.status === 'number' && (t.status === 1 || t.status === 2);
+    });
+}
+
+function listenTarget(data) {
+    if (!data || !Array.isArray(data.tasks) || !data.tasks.length) throw new MiguError('服务端听歌档位缺失');
+    let target = 0;
+    data.tasks.forEach(function (t) {
+        const v = t && t.needTime;
+        if (typeof v !== 'number' || !(v > 0) || v > 1800000) throw new MiguError('服务端听歌门槛结构变化');
+        if (v > target) target = v;
+    });
+    return target;
+}
+
+// ---- 音频下载与 MP3 时长（耗时校验，不虚报） ----
+
+function respBytes(res) {
+    if (res && res.rawBody && typeof res.rawBody.length === 'number') return Array.prototype.slice.call(res.rawBody);
+    if (res && res.bodyBytes && typeof res.bodyBytes.length === 'number') return Array.prototype.slice.call(res.bodyBytes);
+    const body = typeof res === 'string' ? res : (res && res.body);
+    if (typeof body !== 'string') return null;
+    const out = [];
+    for (let i = 0; i < body.length; i++) {
+        const c = body.charCodeAt(i);
+        if (c === 0xfffd || c > 255) return null;
+        out.push(c);
+    }
+    return out;
+}
+
+async function downloadAudio(url) {
+    const res = await httpCall('GET', url, { 'Accept': 'audio/mpeg', 'Accept-Encoding': 'identity' }, undefined, 60000);
+    if (statusOf(res) !== 200) throw new MiguError('音频下载未返回完整 200');
+    const length = hget(res.headers, 'content-length');
+    if (length !== undefined && length !== null && !/^\d+$/.test(String(length))) throw new MiguError('音频长度无效');
+    if (length !== undefined && length !== null && parseInt(length, 10) > MAX_MEDIA_BYTES) throw new MiguError('音频超过大小上限');
+    const bytes = respBytes(res);
+    if (!bytes) throw new MiguError('当前环境拿不到音频原始字节，无法核验时长（用 Node / Quantumult X 运行）');
+    if (bytes.length < 1024 || bytes.length > MAX_MEDIA_BYTES) throw new MiguError('音频为空、截断或超限');
+    if (length !== undefined && length !== null && bytes.length !== parseInt(length, 10)) throw new MiguError('音频下载长度不一致');
+    return bytes;
+}
+
+function mp3Duration(bytes) {
+    let i = 0;
+    if (bytes.length > 10 && bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) {
+        const size = ((bytes[6] & 0x7f) << 21) | ((bytes[7] & 0x7f) << 14) | ((bytes[8] & 0x7f) << 7) | (bytes[9] & 0x7f);
+        i = 10 + size;
+    }
+    const brV1 = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320];
+    const brV2 = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160];
+    let samples = 0, rate = 0, frames = 0, junk = 0;
+    while (i + 4 <= bytes.length) {
+        if (bytes[i] !== 0xff || (bytes[i + 1] & 0xe0) !== 0xe0) {
+            i++;
+            junk++;
+            if (junk > 4096 && !frames) break;
+            continue;
+        }
+        const b1 = bytes[i + 1], b2 = bytes[i + 2];
+        const ver = (b1 >> 3) & 3;
+        const layer = (b1 >> 1) & 3;
+        const brIdx = (b2 >> 4) & 15;
+        const srIdx = (b2 >> 2) & 3;
+        const pad = (b2 >> 1) & 1;
+        if (ver === 1 || layer !== 1 || brIdx === 0 || brIdx === 15 || srIdx === 3) { i++; junk++; continue; }
+        const rates = ver === 3 ? [44100, 48000, 32000] : (ver === 2 ? [22050, 24000, 16000] : [11025, 12000, 8000]);
+        const sampleRate = rates[srIdx];
+        const bitrate = (ver === 3 ? brV1 : brV2)[brIdx];
+        const spf = ver === 3 ? 1152 : 576;
+        const frameLen = Math.floor((ver === 3 ? 144 : 72) * bitrate * 1000 / sampleRate) + pad;
+        if (frameLen < 24 || i + frameLen > bytes.length) break;
+        samples += spf;
+        rate = sampleRate;
+        frames++;
+        junk = 0;
+        i += frameLen;
+    }
+    if (!frames || !rate) throw new MiguError('下载内容不是可识别的有效 MP3');
+    const seconds = samples / rate;
+    if (!(seconds >= 1 && seconds <= 1800)) throw new MiguError('MP3 时长不在 1..1800 秒');
+    return { seconds: seconds, frames: frames, rate: rate };
+}
+
 // ---- 通知 ----
 
 // 每台手机一个稳定的来源标识：BoxJS「呆呆面板同步」分区的 @daidai.device 手填；
@@ -1941,7 +1975,9 @@ async function sendMsg(message, subtitle) {
     }
 }
 
-// ---- 工具函数：融合 SDK 握手与 fkToken（纯 JS 复刻，不依赖浏览器/无头环境） ----
+
+// ---- 融合 SDK 握手与 fkToken（纯 JS 复刻，不依赖浏览器/无头环境） ----
+
 
 const RNC_SBOX = hexToBytes('a7be3f3933fa8c5fcf86c4b6908b569ba1e26c1a6d7cfbf60ae4b00e074a194dac4b73e7f898541159a39d08183b76eedee3ed341e6685d2357440158394b1ff03a9004cbbb5ca7dcb7f41489a16e03dcc9c71eb3c9796685b1d01b4d56193a6e1f1a2470445c191ae49c5d82765dc82c350f263387a24a502fcbf442e2dddaad0e936d9ea22b89275307b42518fbc3a626ba806d4ecd6d725f50cc8c72fefa4551ccd6fc9b2b7ab954f815c7264c6e51f4eaf99885a79892b1b60a0b3526e57ba5d178d370958847eb9fd28f9ce0bc023f4148a2adfe632126769057043d3bd8eda0df7872629f3809ef05310e83113216afe202c460fc23e789f77d1addb5e');
 const RNC_ALPHA = 'MB.CfHUzEeJpsuGkgNwhqiSaI4Fd9L6jYKZAxn1/Vml0c5rbXRP+8tD3QTO2vWyo';
@@ -2070,30 +2106,7 @@ async function fetchRncTk() {
 // ---- 入口 ----
 
 !(async () => {
-    $.is_debug = /^(true|1|yes|on)$/i.test(String(getEnv('migu_debug') || ''));
-    $.commentOn = /^(true|1|yes|on)$/i.test(String(getEnv('migu_comment') || ''));
-    $.ringtoneOn = /^(true|1|yes|on)$/i.test(String(getEnv('migu_ringtone') || ''));
-    $.listenOn = !/^(false|0|no|off)$/i.test(String(getEnv('migu_listen') || ''));
-    $.gfddOn = !/^(false|0|no|off)$/i.test(String(getEnv('migu_gfdd') || ''));
-    $.seconds = parseInt(getEnv('migu_listen_seconds') || '1800', 10);
-    $.commentList = parseCommentList(getEnv('migu_comment_text'));
-    if (!(($.seconds >= 1 && $.seconds <= 1800))) throw new MiguError('migu_listen_seconds 需在 1..1800');
-
-    const accounts = loadAccounts();
-    if (!accounts.length) throw new MiguError('未找到 migu_data 变量，请填写 手机号@密码 ❌');
-
-    $.log('共 ' + accounts.length + ' 个账号；听歌' + ($.listenOn ? '开启' : '关闭') +
-        '，国风说唱' + ($.gfddOn ? '开启' : '关闭') +
-        '，评论' + ($.commentOn ? '开启' : '关闭') + '，彩铃设置' + ($.ringtoneOn ? '开启' : '关闭'));
-    for (let i = 0; i < accounts.length; i++) {
-        try {
-            const result = await runAccount(accounts[i], i + 1);
-            if (result.lines.length) $.Messages.push('🔹 ' + result.label + '\n' + result.lines.join('\n'));
-        } catch (e) {
-            $.log('账号 ' + maskPhone(accounts[i].phone) + ' 停止：' + e.message);
-            $.Subtitle.push('❌ ' + maskPhone(accounts[i].phone) + '：' + e.message);
-        }
-    }
+    await main();
 })()
     .catch(function (e) {
         $.logErr(e);
