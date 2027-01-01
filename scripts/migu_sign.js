@@ -289,109 +289,6 @@ function v005Sign(target, ce, timestamp, body) {
     return mgSignBytes(canonical);
 }
 
-// ---- 融合 SDK 握手与 fkToken（纯 JS 复刻，不依赖浏览器/无头环境） ----
-
-const RNC_SBOX = hexToBytes('a7be3f3933fa8c5fcf86c4b6908b569ba1e26c1a6d7cfbf60ae4b00e074a194dac4b73e7f898541159a39d08183b76eedee3ed341e6685d2357440158394b1ff03a9004cbbb5ca7dcb7f41489a16e03dcc9c71eb3c9796685b1d01b4d56193a6e1f1a2470445c191ae49c5d82765dc82c350f263387a24a502fcbf442e2dddaad0e936d9ea22b89275307b42518fbc3a626ba806d4ecd6d725f50cc8c72fefa4551ccd6fc9b2b7ab954f815c7264c6e51f4eaf99885a79892b1b60a0b3526e57ba5d178d370958847eb9fd28f9ce0bc023f4148a2adfe632126769057043d3bd8eda0df7872629f3809ef05310e83113216afe202c460fc23e789f77d1addb5e');
-const RNC_ALPHA = 'MB.CfHUzEeJpsuGkgNwhqiSaI4Fd9L6jYKZAxn1/Vml0c5rbXRP+8tD3QTO2vWyo';
-const B64_ALPHA = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-
-function bytesToBase64(bytes) {
-    let out = '';
-    for (let i = 0; i < bytes.length; i += 3) {
-        const a = bytes[i] & 255;
-        const b = i + 1 < bytes.length ? bytes[i + 1] & 255 : 0;
-        const c = i + 2 < bytes.length ? bytes[i + 2] & 255 : 0;
-        out += B64_ALPHA.charAt((a >>> 2) & 63) + B64_ALPHA.charAt(((a << 4) & 48) + ((b >>> 4) & 15));
-        out += i + 1 < bytes.length ? B64_ALPHA.charAt(((b << 2) & 60) + ((c >>> 6) & 3)) : '=';
-        out += i + 2 < bytes.length ? B64_ALPHA.charAt(c & 63) : '=';
-    }
-    return out;
-}
-
-function base64ToBytes(text) {
-    const s = String(text || '').replace(/=+$/, '');
-    if (!/^[A-Za-z0-9+/_-]*$/.test(s)) throw new MiguError('Base64 字符串格式异常');
-    const norm = s.replace(/-/g, '+').replace(/_/g, '/');
-    const out = [];
-    for (let i = 0; i < norm.length; i += 4) {
-        const c0 = B64_ALPHA.indexOf(norm.charAt(i));
-        const c1 = B64_ALPHA.indexOf(norm.charAt(i + 1));
-        if (c0 < 0 || c1 < 0) throw new MiguError('Base64 字符串格式异常');
-        const c2 = i + 2 < norm.length ? B64_ALPHA.indexOf(norm.charAt(i + 2)) : -1;
-        const c3 = i + 3 < norm.length ? B64_ALPHA.indexOf(norm.charAt(i + 3)) : -1;
-        out.push(((c0 << 2) | (c1 >>> 4)) & 255);
-        if (c2 >= 0) {
-            out.push((((c1 & 15) << 4) | (c2 >>> 2)) & 255);
-            if (c3 >= 0) out.push((((c2 & 3) << 6) | c3) & 255);
-        }
-    }
-    return out;
-}
-
-function crc32Hex(bytes) {
-    let crc = 0xffffffff;
-    for (let i = 0; i < bytes.length; i++) {
-        crc ^= bytes[i] & 255;
-        for (let k = 0; k < 8; k++) crc = ((crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0)) >>> 0;
-    }
-    return ('00000000' + ((crc ^ 0xffffffff) >>> 0).toString(16)).slice(-8);
-}
-
-function rncB64(bytes) {
-    let out = '';
-    for (let i = 0; i < bytes.length; i += 3) {
-        const n = Math.min(3, bytes.length - i);
-        const a = bytes[i] & 255, b = n > 1 ? bytes[i + 1] & 255 : 0, c = n > 2 ? bytes[i + 2] & 255 : 0;
-        out += RNC_ALPHA.charAt((a >>> 2) & 63) + RNC_ALPHA.charAt(((a << 4) & 48) + ((b >>> 4) & 15));
-        out += n > 1 ? RNC_ALPHA.charAt(((b << 2) & 60) + ((c >>> 6) & 3)) : '7';
-        out += n > 2 ? RNC_ALPHA.charAt(c & 63) : '7';
-    }
-    return out;
-}
-
-function rncEncryptD(data) {
-    const plain = data.slice();
-    const crcBytes = strBytes(crc32Hex(plain));
-    plain.push.apply(plain, crcBytes);
-    const n = plain.length;
-    const pad = n % 64 <= 60 ? 64 - (n % 64) - 4 : 128 - (n % 64) - 4;
-    for (let i = 0; i < pad; i++) plain.push(0);
-    plain.push((n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255);
-    const fixed = strBytes('fd6a43ae25f74398b61c03c83be37449');
-    const rnd = [];
-    for (let i = 0; i < 4; i++) rnd.push(Math.floor(Math.random() * 256));
-    const key = [];
-    for (let i = 0; i < 64; i++) key.push((fixed[i % fixed.length] ^ rnd[i % 4]) & 255);
-    let iv = key.slice();
-    const out = rnd.slice();
-    for (let off = 0; off < plain.length; off += 64) {
-        let block = plain.slice(off, off + 64);
-        block = block.map(function (v, i) { return (v ^ ((0x76 + i) & 255)) & 255; });
-        block = block.map(function (v, i) { return (v + (0xda - i)) & 255; });
-        block = block.map(function (v) { return (v + 0x96) & 255; });
-        block = block.map(function (v, i) { return (v ^ ((0x5c - i) & 255)) & 255; });
-        block = block.map(function (v, i) {
-            const x = (v ^ key[i]) & 255;
-            const y = (x + iv[i]) & 255;
-            return (y ^ iv[i]) & 255;
-        });
-        iv = block.map(function (v) { return RNC_SBOX[RNC_SBOX[v]]; });
-        out.push.apply(out, iv);
-    }
-    return rncB64(out);
-}
-
-function rncFkToken(tk, rnd) {
-    const raw = base64ToBytes(tk);
-    if (raw.length !== 24) throw new MiguError('融合 SDK tk 长度异常');
-    const r = [];
-    for (let i = 0; i < 4; i++) r.push(rnd && i < rnd.length ? (rnd[i] & 255) : Math.floor(Math.random() * 256));
-    const out = [];
-    for (let i = 0; i < raw.length; i++) out.push((raw[i] ^ r[i % 4]) & 255);
-    out.push.apply(out, r);
-    return bytesToBase64(out).replace(/\+/g, '-').replace(/\//g, '_');
-}
-
 // ---- HTTP / 工具 ----
 
 function hget(headers, name) {
@@ -434,29 +331,6 @@ function parseJson(text, what) {
     const obj = $.toObj(String(text || ''), null);
     if (!obj || typeof obj !== 'object') throw new MiguError((what || '接口') + '返回不是 JSON');
     return obj;
-}
-
-async function fetchRncTk() {
-    const body = {
-        p: FK_PRODUCT_ID, v: FK_VERSION, vk: FK_VK,
-        n: randomHex(32), d: rncEncryptD(strBytes('[]'))
-    };
-    const headers = {
-        'Accept': '*/*',
-        'Content-Type': 'text/plain;charset=UTF-8',
-        'Origin': 'https://h5.nf.migu.cn',
-        'Referer': 'https://h5.nf.migu.cn/app/v4/n/gold-coin-center/index.html',
-        'User-Agent': 'MGMobileMusic/8.9.5',
-        'ua': 'Android_migu',
-        'platform': 'Android'
-    };
-    const res = await httpCall('POST', FK_TOKEN_ORIGIN + FK_UP_PATH, headers, JSON.stringify(body), 20000);
-    if (statusOf(res) !== 200) throw new MiguError('融合 SDK 握手未返回 200（HTTP ' + statusOf(res) + '）');
-    const obj = parseJson(bodyOf(res), '融合 SDK 握手');
-    if (Number(obj.code) !== 200 || !obj.data || typeof obj.data.tk !== 'string' || !/^[A-Za-z0-9+/]{32}$/.test(obj.data.tk)) {
-        throw new MiguError('融合 SDK 握手未返回有效 tk');
-    }
-    return obj.data.tk;
 }
 
 function encodeQuery(pairs) {
@@ -2067,6 +1941,132 @@ async function sendMsg(message, subtitle) {
     } catch (e) {
         $.log('\n' + [subtitle, message].filter(Boolean).join('\n'));
     }
+}
+
+// ---- 工具函数：融合 SDK 握手与 fkToken（纯 JS 复刻，不依赖浏览器/无头环境） ----
+
+const RNC_SBOX = hexToBytes('a7be3f3933fa8c5fcf86c4b6908b569ba1e26c1a6d7cfbf60ae4b00e074a194dac4b73e7f898541159a39d08183b76eedee3ed341e6685d2357440158394b1ff03a9004cbbb5ca7dcb7f41489a16e03dcc9c71eb3c9796685b1d01b4d56193a6e1f1a2470445c191ae49c5d82765dc82c350f263387a24a502fcbf442e2dddaad0e936d9ea22b89275307b42518fbc3a626ba806d4ecd6d725f50cc8c72fefa4551ccd6fc9b2b7ab954f815c7264c6e51f4eaf99885a79892b1b60a0b3526e57ba5d178d370958847eb9fd28f9ce0bc023f4148a2adfe632126769057043d3bd8eda0df7872629f3809ef05310e83113216afe202c460fc23e789f77d1addb5e');
+const RNC_ALPHA = 'MB.CfHUzEeJpsuGkgNwhqiSaI4Fd9L6jYKZAxn1/Vml0c5rbXRP+8tD3QTO2vWyo';
+const B64_ALPHA = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+function bytesToBase64(bytes) {
+    let out = '';
+    for (let i = 0; i < bytes.length; i += 3) {
+        const a = bytes[i] & 255;
+        const b = i + 1 < bytes.length ? bytes[i + 1] & 255 : 0;
+        const c = i + 2 < bytes.length ? bytes[i + 2] & 255 : 0;
+        out += B64_ALPHA.charAt((a >>> 2) & 63) + B64_ALPHA.charAt(((a << 4) & 48) + ((b >>> 4) & 15));
+        out += i + 1 < bytes.length ? B64_ALPHA.charAt(((b << 2) & 60) + ((c >>> 6) & 3)) : '=';
+        out += i + 2 < bytes.length ? B64_ALPHA.charAt(c & 63) : '=';
+    }
+    return out;
+}
+
+function base64ToBytes(text) {
+    const s = String(text || '').replace(/=+$/, '');
+    if (!/^[A-Za-z0-9+/_-]*$/.test(s)) throw new MiguError('Base64 字符串格式异常');
+    const norm = s.replace(/-/g, '+').replace(/_/g, '/');
+    const out = [];
+    for (let i = 0; i < norm.length; i += 4) {
+        const c0 = B64_ALPHA.indexOf(norm.charAt(i));
+        const c1 = B64_ALPHA.indexOf(norm.charAt(i + 1));
+        if (c0 < 0 || c1 < 0) throw new MiguError('Base64 字符串格式异常');
+        const c2 = i + 2 < norm.length ? B64_ALPHA.indexOf(norm.charAt(i + 2)) : -1;
+        const c3 = i + 3 < norm.length ? B64_ALPHA.indexOf(norm.charAt(i + 3)) : -1;
+        out.push(((c0 << 2) | (c1 >>> 4)) & 255);
+        if (c2 >= 0) {
+            out.push((((c1 & 15) << 4) | (c2 >>> 2)) & 255);
+            if (c3 >= 0) out.push((((c2 & 3) << 6) | c3) & 255);
+        }
+    }
+    return out;
+}
+
+function crc32Hex(bytes) {
+    let crc = 0xffffffff;
+    for (let i = 0; i < bytes.length; i++) {
+        crc ^= bytes[i] & 255;
+        for (let k = 0; k < 8; k++) crc = ((crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0)) >>> 0;
+    }
+    return ('00000000' + ((crc ^ 0xffffffff) >>> 0).toString(16)).slice(-8);
+}
+
+function rncB64(bytes) {
+    let out = '';
+    for (let i = 0; i < bytes.length; i += 3) {
+        const n = Math.min(3, bytes.length - i);
+        const a = bytes[i] & 255, b = n > 1 ? bytes[i + 1] & 255 : 0, c = n > 2 ? bytes[i + 2] & 255 : 0;
+        out += RNC_ALPHA.charAt((a >>> 2) & 63) + RNC_ALPHA.charAt(((a << 4) & 48) + ((b >>> 4) & 15));
+        out += n > 1 ? RNC_ALPHA.charAt(((b << 2) & 60) + ((c >>> 6) & 3)) : '7';
+        out += n > 2 ? RNC_ALPHA.charAt(c & 63) : '7';
+    }
+    return out;
+}
+
+function rncEncryptD(data) {
+    const plain = data.slice();
+    const crcBytes = strBytes(crc32Hex(plain));
+    plain.push.apply(plain, crcBytes);
+    const n = plain.length;
+    const pad = n % 64 <= 60 ? 64 - (n % 64) - 4 : 128 - (n % 64) - 4;
+    for (let i = 0; i < pad; i++) plain.push(0);
+    plain.push((n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255);
+    const fixed = strBytes('fd6a43ae25f74398b61c03c83be37449');
+    const rnd = [];
+    for (let i = 0; i < 4; i++) rnd.push(Math.floor(Math.random() * 256));
+    const key = [];
+    for (let i = 0; i < 64; i++) key.push((fixed[i % fixed.length] ^ rnd[i % 4]) & 255);
+    let iv = key.slice();
+    const out = rnd.slice();
+    for (let off = 0; off < plain.length; off += 64) {
+        let block = plain.slice(off, off + 64);
+        block = block.map(function (v, i) { return (v ^ ((0x76 + i) & 255)) & 255; });
+        block = block.map(function (v, i) { return (v + (0xda - i)) & 255; });
+        block = block.map(function (v) { return (v + 0x96) & 255; });
+        block = block.map(function (v, i) { return (v ^ ((0x5c - i) & 255)) & 255; });
+        block = block.map(function (v, i) {
+            const x = (v ^ key[i]) & 255;
+            const y = (x + iv[i]) & 255;
+            return (y ^ iv[i]) & 255;
+        });
+        iv = block.map(function (v) { return RNC_SBOX[RNC_SBOX[v]]; });
+        out.push.apply(out, iv);
+    }
+    return rncB64(out);
+}
+
+function rncFkToken(tk, rnd) {
+    const raw = base64ToBytes(tk);
+    if (raw.length !== 24) throw new MiguError('融合 SDK tk 长度异常');
+    const r = [];
+    for (let i = 0; i < 4; i++) r.push(rnd && i < rnd.length ? (rnd[i] & 255) : Math.floor(Math.random() * 256));
+    const out = [];
+    for (let i = 0; i < raw.length; i++) out.push((raw[i] ^ r[i % 4]) & 255);
+    out.push.apply(out, r);
+    return bytesToBase64(out).replace(/\+/g, '-').replace(/\//g, '_');
+}
+
+async function fetchRncTk() {
+    const body = {
+        p: FK_PRODUCT_ID, v: FK_VERSION, vk: FK_VK,
+        n: randomHex(32), d: rncEncryptD(strBytes('[]'))
+    };
+    const headers = {
+        'Accept': '*/*',
+        'Content-Type': 'text/plain;charset=UTF-8',
+        'Origin': 'https://h5.nf.migu.cn',
+        'Referer': 'https://h5.nf.migu.cn/app/v4/n/gold-coin-center/index.html',
+        'User-Agent': 'MGMobileMusic/8.9.5',
+        'ua': 'Android_migu',
+        'platform': 'Android'
+    };
+    const res = await httpCall('POST', FK_TOKEN_ORIGIN + FK_UP_PATH, headers, JSON.stringify(body), 20000);
+    if (statusOf(res) !== 200) throw new MiguError('融合 SDK 握手未返回 200（HTTP ' + statusOf(res) + '）');
+    const obj = parseJson(bodyOf(res), '融合 SDK 握手');
+    if (Number(obj.code) !== 200 || !obj.data || typeof obj.data.tk !== 'string' || !/^[A-Za-z0-9+/]{32}$/.test(obj.data.tk)) {
+        throw new MiguError('融合 SDK 握手未返回有效 tk');
+    }
+    return obj.data.tk;
 }
 
 // ---- 入口 ----
